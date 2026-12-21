@@ -69,6 +69,32 @@ function normalizeTitleKey(str) {
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
+// Recherche souple mot par mot (ignore de/du/des/la/le, accents, œ/oe et pluriels)
+function normalizeSearchText(str) {
+  return String(str || "")
+    .toLowerCase()
+    .replace(/œ/g, "oe")
+    .replace(/æ/g, "ae")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function matchesSearchQuery(query, ...texts) {
+  const qNorm = normalizeSearchText(query);
+  if (!qNorm) return true;
+  const STOP = new Set(["de", "du", "des", "d", "la", "le", "les", "l", "a", "au", "aux", "et"]);
+  let tokens = qNorm.split(" ").filter(Boolean);
+  const meaningful = tokens.filter(t => !STOP.has(t));
+  if (meaningful.length) tokens = meaningful;
+
+  const haystack = " " + normalizeSearchText(texts.join(" ")) + " ";
+  return tokens.every(tok => {
+    if (haystack.includes(tok)) return true;
+    if (tok.length > 3 && /[sx]$/.test(tok)) return haystack.includes(tok.slice(0, -1));
+    return false;
+  });
+}
 
 function safeDocId(str) {
   const cleaned = String(str || "")
