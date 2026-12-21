@@ -31,7 +31,7 @@
         <div>
           <h1 class="text-base md:text-xl font-extrabold tracking-tight leading-none">Menu Famille <span class="text-orange-500">V1 Gemini</span></h1>
           <div class="flex items-center gap-2 mt-0.5">
-            <p class="text-[10px] text-stone-400 font-semibold hidden sm:block">Semaines indépendantes • Courses • Stock • IA</p>
+            <p class="text-[10px] text-stone-400 font-semibold hidden sm:block">Semaines indépendantes • Fiches Recettes • Stock • IA</p>
             <span id="sync-badge" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-stone-100 text-stone-500"><i class="fas fa-hdd mr-1"></i>Local</span>
           </div>
         </div>
@@ -43,7 +43,7 @@
         <button onclick="switchTab('shopping')" id="nav-shopping" class="tab-btn px-3 py-1.5 rounded-lg text-xs font-bold text-stone-600 hover:bg-white transition"><i class="fas fa-shopping-cart mr-1.5"></i>Courses <span id="nav-shop-badge" class="ml-1 bg-orange-500 text-white px-1.5 py-0.2 rounded-full text-[10px]">0</span></button>
         <button onclick="switchTab('stock')" id="nav-stock" class="tab-btn px-3 py-1.5 rounded-lg text-xs font-bold text-stone-600 hover:bg-white transition"><i class="fas fa-box-open mr-1.5"></i>Stock <span id="nav-stock-badge" class="hidden ml-1 bg-red-500 text-white px-1.5 py-0.2 rounded-full text-[10px]">0</span></button>
         <button onclick="switchTab('memory')" id="nav-memory" class="tab-btn px-3 py-1.5 rounded-lg text-xs font-bold text-stone-600 hover:bg-white transition"><i class="fas fa-redo-alt mr-1.5"></i>Récurrents</button>
-        <button onclick="switchTab('settings')" id="nav-settings" class="tab-btn px-3 py-1.5 rounded-lg text-xs font-bold text-stone-600 hover:bg-white transition"><i class="fas fa-sliders-h mr-1.5"></i>Rayons & Sync</button>
+        <button onclick="switchTab('settings')" id="nav-settings" class="tab-btn px-3 py-1.5 rounded-lg text-xs font-bold text-stone-600 hover:bg-white transition"><i class="fas fa-sliders-h mr-1.5"></i>Rayons &amp; Sync</button>
       </nav>
 
       <div class="flex items-center gap-1.5 md:gap-2">
@@ -53,7 +53,7 @@
           <span class="text-[10px] font-bold text-orange-700">pers.</span>
         </div>
         <button onclick="exportData()" title="Sauvegarder JSON" class="bg-stone-100 text-stone-700 px-2.5 py-2 rounded-lg text-xs font-bold border border-stone-200 hover:bg-stone-200"><i class="fas fa-download"></i></button>
-        <label title="Importer JSON" class="bg-stone-100 text-stone-700 px-2.5 py-2 rounded-lg text-xs font-bold border border-stone-200 hover:bg-stone-200 cursor-pointer">
+        <label title="Importer JSON complet" class="bg-stone-100 text-stone-700 px-2.5 py-2 rounded-lg text-xs font-bold border border-stone-200 hover:bg-stone-200 cursor-pointer">
           <i class="fas fa-upload"></i>
           <input type="file" id="importFile" class="hidden" onchange="importData(event)" accept=".json">
         </label>
@@ -149,17 +149,32 @@
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs border-t-4 border-t-orange-500 space-y-3">
           <h3 class="text-base font-extrabold flex items-center" id="form-title"><i class="fas fa-plus-circle mr-2 text-orange-500"></i> Nouveau Plat / Complément</h3>
-          <input type="text" id="new-meal-name" placeholder="Ex: Pâtes, Jambon blanc, Gratin..." class="w-full px-3 py-2 border border-stone-200 rounded-xl text-sm outline-none focus:border-orange-500">
-          <div class="grid grid-cols-3 gap-2">
+          <input type="text" id="new-meal-name" placeholder="Ex: Pâtes, Sacs congélateur, Gratin..." class="w-full px-3 py-2 border border-stone-200 rounded-xl text-sm outline-none focus:border-orange-500">
+          <div class="grid grid-cols-2 gap-2">
+            <select id="new-meal-course" class="w-full px-2 py-2 border border-stone-200 rounded-xl text-xs bg-white font-semibold">
+              <option value="Plat principal">Plat principal</option>
+              <option value="Plat d'accompagnement">Accompagnement</option>
+              <option value="Viande">Viande</option>
+              <option value="Dessert">Dessert</option>
+              <option value="Petit-déjeuner">Petit-déjeuner</option>
+              <option value="Collation">Collation</option>
+              <option value="Apéritif">Apéritif</option>
+              <option value="Boulangerie">Boulangerie</option>
+              <option value="Sauces">Sauces</option>
+              <option value="Boisson">Boisson</option>
+              <option value="Autre">Autre</option>
+            </select>
             <select id="new-meal-type" class="w-full px-2 py-2 border border-stone-200 rounded-xl text-xs bg-white font-semibold">
               <option value="Nouveauté">Nouveauté</option><option value="Bœuf">Bœuf</option><option value="Viande">Viande/Porc</option><option value="Volaille">Volaille</option><option value="Poisson">Poisson</option><option value="Pâtes">Pâtes</option><option value="Légumes">Légumes</option><option value="Divers">Divers</option>
             </select>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
             <select id="new-meal-app" class="w-full px-2 py-2 border border-stone-200 rounded-xl text-xs bg-white font-semibold">
               <option value="TM7">TM7</option><option value="Cookeo">Cookeo</option><option value="Four">Four</option><option value="Poêle">Poêle</option><option value="Classique">Classique</option>
             </select>
             <div class="flex items-center border border-stone-200 rounded-xl px-2 bg-stone-50">
               <span class="text-[10px] font-bold text-stone-400 mr-1">Base:</span>
-              <input type="number" id="new-meal-servings" value="5" min="1" max="20" class="w-full bg-transparent text-xs font-extrabold text-center outline-none">
+              <input type="number" id="new-meal-servings" value="5" min="1" max="50" class="w-full bg-transparent text-xs font-extrabold text-center outline-none">
               <span id="new-meal-servings-unit" class="text-[10px] text-stone-400">p</span>
             </div>
           </div>
@@ -176,7 +191,7 @@
             <div id="meal-ingredients-editor" class="space-y-1.5 max-h-48 overflow-y-auto"></div>
             <div class="pt-2 border-t border-stone-200 space-y-1.5">
               <label class="text-[10px] font-bold uppercase text-stone-400 block">Collage en masse (une ligne = un ingrédient)</label>
-              <textarea id="bulk-ingredients" rows="3" placeholder="500 g tomates&#10;3 tomates&#10;1 oignon rouge&#10;400 g steak haché en vrac" class="w-full p-2 border border-stone-200 rounded-lg text-xs bg-white outline-none focus:border-orange-500"></textarea>
+              <textarea id="bulk-ingredients" rows="3" placeholder="500 g tomates&#10;3 tomates&#10;½ oignon rouge&#10;400 g steak haché en vrac" class="w-full p-2 border border-stone-200 rounded-lg text-xs bg-white outline-none focus:border-orange-500"></textarea>
               <button type="button" onclick="bulkParseIngredients()" class="text-[11px] font-bold text-orange-600 hover:underline">⚡ Parser et ajouter</button>
             </div>
           </div>
@@ -189,13 +204,13 @@
           <button id="btn-cancel-edit" onclick="cancelEdit()" class="hidden w-full bg-stone-200 text-stone-600 py-2 rounded-xl text-xs font-bold">Annuler</button>
         </section>
 
-        <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs lg:col-span-2 space-y-4">
+        <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs lg:col-span-2 space-y-3.5">
           <div class="flex flex-wrap justify-between items-center gap-3 border-b border-stone-100 pb-3">
             <h2 class="text-lg font-extrabold">📚 Bibliothèque (<span id="meal-count">0</span>)</h2>
             <div class="flex items-center gap-2">
               <input type="text" id="search-meal" oninput="renderMealList()" placeholder="🔍 Plat ou ingrédient..." class="px-3 py-1.5 border border-stone-200 rounded-xl text-xs outline-none focus:border-orange-500 w-44">
-              <button onclick="setSort('alpha')" class="px-2.5 py-1.5 rounded-xl text-xs font-bold border border-stone-200 bg-white">A-Z</button>
-              <button onclick="setSort('popular')" class="px-2.5 py-1.5 rounded-xl text-xs font-bold border border-stone-800 bg-stone-800 text-white">★ Pop</button>
+              <button onclick="setSort('alpha')" id="lsort-alpha" class="px-2.5 py-1.5 rounded-xl text-xs font-bold border border-stone-200 bg-white">A-Z</button>
+              <button onclick="setSort('popular')" id="lsort-popular" class="px-2.5 py-1.5 rounded-xl text-xs font-bold border border-stone-800 bg-stone-800 text-white">★ Pop</button>
             </div>
           </div>
 
@@ -207,6 +222,9 @@
             <button onclick="setSourceFilter('RecipeKeeper')" class="source-filter-btn px-2.5 py-1 rounded-lg text-[10px] font-bold border border-purple-200 bg-white"><i class="fas fa-book mr-1"></i>Recipe Keeper (<span id="rk-total-badge">0</span>)</button>
             <button onclick="setSourceFilter('Perso')" class="source-filter-btn px-2.5 py-1 rounded-lg text-[10px] font-bold border border-purple-200 bg-white">Perso / Base</button>
           </div>
+
+          <!-- Filtre Type de plat (Plat principal, Accompagnement, Dessert...) -->
+          <div class="flex flex-wrap items-center gap-1.5 bg-sky-50/60 p-2 rounded-xl border border-sky-100" id="course-filter-bar"></div>
 
           <div class="flex flex-wrap gap-1.5" id="filter-bar">
             <button onclick="setFilter('Tous')" class="filter-btn active px-2.5 py-1 rounded-full text-[11px] font-bold border border-stone-200 bg-white">Tous</button>
@@ -230,7 +248,7 @@
             <button onclick="setAppFilter('Classique')" class="app-filter-btn px-2.5 py-1 rounded-lg text-[10px] font-bold border border-stone-200 bg-white">Classique</button>
           </div>
 
-          <div id="meal-list" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-[600px] overflow-y-auto pr-1"></div>
+          <div id="meal-list" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-[620px] overflow-y-auto pr-1"></div>
         </section>
       </div>
     </div>
@@ -284,16 +302,14 @@
         </div>
       </div>
 
-      <!-- Colonnes par enseigne -->
       <div id="stores-columns" class="grid grid-cols-1 lg:grid-cols-2 gap-6"></div>
 
-      <!-- Budget, Stock mini & Partage -->
       <div class="bg-white p-4 rounded-2xl border border-cyan-200 shadow-xs space-y-3">
         <div id="list-totals"></div>
         <div id="stock-mini-panel"></div>
         <div class="flex flex-wrap gap-2 pt-1 border-t border-stone-100">
           <button onclick="shareWhatsApp()" class="bg-emerald-500 text-white px-3 py-2 rounded-xl text-xs font-bold hover:bg-emerald-600"><i class="fab fa-whatsapp mr-1"></i> Partager sur WhatsApp</button>
-          <span class="text-[11px] text-stone-400 self-center">Appuyez sur le bouton <strong>€</strong> d'un article pour saisir/modifier son prix sans encombrer la ligne.</span>
+          <span class="text-[11px] text-stone-400 self-center">Bouton <strong>€</strong> sur chaque ligne pour modifier le prix. Cochez un article acheté pour le ranger au stock.</span>
         </div>
       </div>
     </div>
@@ -356,7 +372,7 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-cloud text-orange-500 mr-2"></i> Synchronisation Famille (Firebase)</h3>
-            <p class="text-xs text-stone-500">Connectez-vous avec Google pour synchroniser toute la famille.</p>
+            <p class="text-xs text-stone-500">Connectez-vous avec Google pour synchroniser toute la famille en direct (données, fiches recettes et photos).</p>
           </div>
           <div class="flex items-center gap-2">
             <span id="fb-status-detail" class="text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-600">Non connecté</span>
@@ -402,7 +418,7 @@
               <button type="button" onclick="toggleConfigBox('ai-config-box', this)" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-stone-100 text-stone-700 hover:bg-stone-200 border border-stone-200">⚙️ Modifier</button>
             </div>
           </div>
-          <p class="text-xs text-stone-600">Sert au tri/regroupement de la liste de courses et au scan photo. La clé reste sur cet appareil.</p>
+          <p class="text-xs text-stone-600">Sert au tri/rapprochement stock-courses et au scan photo/PDF des courses. La clé reste sur cet appareil.</p>
 
           <div id="ai-config-box" class="hidden pt-2 border-t border-fuchsia-100 space-y-2">
             <div class="flex flex-wrap gap-2 items-center">
@@ -423,29 +439,43 @@
           <div id="prefs-panel" class="hidden space-y-3 max-h-96 overflow-y-auto"></div>
         </section>
 
-        <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs space-y-4">
+        <!-- Import Recipe Keeper + Réinitialisation ciblée des plats -->
+        <section class="bg-white p-5 rounded-2xl border border-purple-200 shadow-xs space-y-3">
           <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-file-archive text-purple-600 mr-2"></i> Import Recipe Keeper (.zip)</h3>
-          <p class="text-xs text-stone-600">Importe les nouvelles recettes et leurs photos (stockées dans Firestore). Les noms d'ingrédients existants ne sont jamais modifiés.</p>
-          <label class="flex flex-col items-center justify-center p-5 border-2 border-dashed border-purple-300 rounded-2xl bg-purple-50/50 cursor-pointer hover:bg-purple-50 transition">
-            <i class="fas fa-file-zipper text-2xl text-purple-600 mb-2"></i>
+          <p class="text-xs text-stone-600">Importe les vrais ingrédients, portions, catégories, étapes de préparation, nutrition, liens sources et photos.</p>
+          <label class="flex items-start gap-2 text-[11px] font-bold text-stone-700 bg-purple-50/70 p-2.5 rounded-xl border border-purple-100 cursor-pointer">
+            <input type="checkbox" id="rk-overwrite-existing" checked class="accent-purple-600 w-4 h-4 mt-0.5 shrink-0">
+            <span>Mettre à jour les recettes déjà présentes (remplace leurs ingrédients, portions et fiches par Recipe Keeper, garde la popularité ★)</span>
+          </label>
+          <label class="flex flex-col items-center justify-center p-4 border-2 border-dashed border-purple-300 rounded-2xl bg-purple-50/50 cursor-pointer hover:bg-purple-50 transition">
+            <i class="fas fa-file-zipper text-2xl text-purple-600 mb-1.5"></i>
             <span class="text-xs font-extrabold text-stone-800">Importer un .zip Recipe Keeper</span>
             <input type="file" accept=".zip,.html,.htm" onchange="importRecipeKeeperFile(event)" class="hidden">
           </label>
           <div id="rk-import-status" class="text-xs font-semibold text-emerald-700"></div>
+          <div class="pt-2 border-t border-stone-100">
+            <button type="button" onclick="resetMealsLibraryOnly()" class="w-full bg-red-50 text-red-700 border border-red-200 py-2 rounded-xl text-xs font-bold hover:bg-red-100">
+              🗑 Vider uniquement les plats (garde Stock, Rayons &amp; Récurrents)
+            </button>
+          </div>
         </section>
 
         <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs space-y-3">
-          <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-history text-stone-600 mr-2"></i> Sauvegardes automatiques</h3>
-          <p class="text-xs text-stone-600">7 derniers instantanés quotidiens locaux.</p>
-          <button onclick="restoreLatestSnapshot()" class="bg-stone-800 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-stone-700"><i class="fas fa-clock-rotate-left mr-1"></i> Restaurer le dernier (<span id="snapshot-count">0</span>)</button>
+          <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-history text-stone-600 mr-2"></i> Sauvegardes &amp; Migration</h3>
+          <p class="text-xs text-stone-600">7 derniers instantanés quotidiens locaux + import sélectif depuis une sauvegarde JSON.</p>
+          <button onclick="restoreLatestSnapshot()" class="w-full bg-stone-800 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-stone-700"><i class="fas fa-clock-rotate-left mr-1"></i> Restaurer le dernier snapshot (<span id="snapshot-count">0</span>)</button>
+          <label class="block w-full text-center bg-stone-100 text-stone-700 border border-stone-200 px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-stone-200 cursor-pointer">
+            📦 Importer uniquement Stock / Rayons / Récurrents (.json)
+            <input type="file" accept=".json" onchange="importSettingsAndStockOnly(event)" class="hidden">
+          </label>
         </section>
       </div>
     </div>
   </main>
 
-  <!-- MODALE COMPOSITION DU REPAS -->
+  <!-- ==================== MODALE 1 : COMPOSITION DU REPAS (COMPLET V7 + MINIATURES) ==================== -->
   <div id="slot-modal" class="hidden fixed inset-0 bg-stone-900/60 z-50 flex items-end md:items-center justify-center p-0 md:p-4 no-print">
-    <div class="bg-white w-full md:max-w-xl rounded-t-3xl md:rounded-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+    <div class="bg-white w-full md:max-w-xl rounded-t-3xl md:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
       <div class="p-4 border-b border-stone-200 flex items-center justify-between bg-stone-50">
         <div>
           <div class="text-[10px] font-black uppercase text-orange-500">Composition du repas</div>
@@ -456,8 +486,8 @@
 
       <div class="p-4 bg-orange-50/70 border-b border-orange-100 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-sm font-extrabold text-stone-800">Plats prévus :</span>
-          <button type="button" onclick="toggleModalSection('modal-guests-extra', this)" class="flex items-center gap-1 bg-white px-2 py-1 rounded-lg border border-orange-200 text-xs font-bold text-stone-600">👥 <span id="modal-guests-label">5p</span> <span class="arrow">▾</span></button>
+          <span class="text-sm font-extrabold text-stone-800">Plats / variantes prévus :</span>
+          <button type="button" onclick="toggleModalSection('modal-guests-extra', this)" class="flex items-center gap-1 bg-white px-2.5 py-1 rounded-lg border border-orange-200 text-xs font-bold text-stone-700">👥 <span id="modal-guests-label">5p</span> <span class="arrow">▾</span></button>
         </div>
         <div id="modal-guests-extra" class="hidden flex flex-wrap items-center gap-1 bg-white px-2 py-1.5 rounded-lg border border-orange-200">
           <span id="modal-guests-word" class="text-xs font-bold text-stone-500">Convives :</span>
@@ -493,9 +523,62 @@
             <button type="button" onclick="setModalSort('popular')" id="msort-popular" class="px-2 py-1 rounded-lg text-[10px] font-bold border border-stone-800 bg-stone-800 text-white">★ Pop</button>
           </div>
         </div>
-        <div class="flex gap-1.5">
-          <input type="text" id="modal-quick-custom" placeholder="Ajout rapide libre..." class="flex-1 px-3 py-1.5 border border-stone-200 rounded-xl text-xs outline-none">
-          <button onclick="addCustomEntryToSlot()" class="bg-orange-500 text-white px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-orange-600">+ Ajouter</button>
+
+        <!-- Filtres & ajout libre repliables -->
+        <button type="button" onclick="toggleModalSection('modal-filters-extra', this)" class="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-stone-50 border border-stone-200 text-[11px] font-black text-stone-600">⚙️ Filtres &amp; ajout libre <span class="arrow">▾</span></button>
+        <div id="modal-filters-extra" class="hidden space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+            <div class="flex flex-wrap gap-1 items-center">
+              <span class="font-black uppercase text-purple-700 mr-0.5">Origine :</span>
+              <button type="button" onclick="setModalSourceFilter('Tous')" id="msrc-Tous" class="px-2 py-0.5 rounded bg-purple-600 text-white font-bold">Tous</button>
+              <button type="button" onclick="setModalSourceFilter('RecipeKeeper')" id="msrc-RecipeKeeper" class="px-2 py-0.5 rounded bg-purple-50 text-purple-800 border border-purple-200 font-bold">Recipe Keeper</button>
+              <button type="button" onclick="setModalSourceFilter('Perso')" id="msrc-Perso" class="px-2 py-0.5 rounded bg-stone-100 text-stone-700 font-bold">Perso</button>
+            </div>
+            <span id="modal-meal-counter" class="font-bold text-stone-500">0 plat(s)</span>
+          </div>
+
+          <div class="flex flex-wrap gap-1" id="modal-course-bar"></div>
+
+          <div class="flex flex-wrap gap-1" id="modal-type-bar">
+            <button type="button" onclick="setModalTypeFilter('Tous')" class="mtype-btn px-2 py-0.5 rounded-full text-[10px] font-bold border border-stone-600 bg-stone-600 text-white">Tous</button>
+            <button type="button" onclick="setModalTypeFilter('Nouveauté')" class="mtype-btn px-2 py-0.5 rounded-full text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Nouveauté</button>
+            <button type="button" onclick="setModalTypeFilter('Bœuf')" class="mtype-btn px-2 py-0.5 rounded-full text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Bœuf</button>
+            <button type="button" onclick="setModalTypeFilter('Viande')" class="mtype-btn px-2 py-0.5 rounded-full text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Viande</button>
+            <button type="button" onclick="setModalTypeFilter('Volaille')" class="mtype-btn px-2 py-0.5 rounded-full text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Volaille</button>
+            <button type="button" onclick="setModalTypeFilter('Poisson')" class="mtype-btn px-2 py-0.5 rounded-full text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Poisson</button>
+            <button type="button" onclick="setModalTypeFilter('Pâtes')" class="mtype-btn px-2 py-0.5 rounded-full text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Pâtes</button>
+            <button type="button" onclick="setModalTypeFilter('Légumes')" class="mtype-btn px-2 py-0.5 rounded-full text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Légumes</button>
+            <button type="button" onclick="setModalTypeFilter('Divers')" class="mtype-btn px-2 py-0.5 rounded-full text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Divers</button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1 pt-0.5" id="modal-app-bar">
+            <span class="text-[9px] font-black uppercase text-stone-400 mr-0.5">Cuisson :</span>
+            <button type="button" onclick="setModalAppFilter('Tous')" class="mapp-btn px-2 py-0.5 rounded-md text-[10px] font-bold border border-orange-500 bg-orange-500 text-white">Tous</button>
+            <button type="button" onclick="setModalAppFilter('TM7')" class="mapp-btn px-2 py-0.5 rounded-md text-[10px] font-bold border border-stone-200 bg-white text-stone-700">TM7</button>
+            <button type="button" onclick="setModalAppFilter('Cookeo')" class="mapp-btn px-2 py-0.5 rounded-md text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Cookeo</button>
+            <button type="button" onclick="setModalAppFilter('Four')" class="mapp-btn px-2 py-0.5 rounded-md text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Four</button>
+            <button type="button" onclick="setModalAppFilter('Poêle')" class="mapp-btn px-2 py-0.5 rounded-md text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Poêle</button>
+            <button type="button" onclick="setModalAppFilter('Classique')" class="mapp-btn px-2 py-0.5 rounded-md text-[10px] font-bold border border-stone-200 bg-white text-stone-700">Classique</button>
+          </div>
+
+          <div class="flex gap-1.5 pt-0.5">
+            <input type="text" id="modal-quick-custom" placeholder="Ou ajout rapide libre (ex: Jambon de poulet)..." class="flex-1 px-3 py-1.5 border border-stone-200 rounded-xl text-xs outline-none">
+            <button onclick="addCustomEntryToSlot()" class="bg-orange-500 text-white px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-orange-600">+ Ajouter</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Suggestions & marqueurs repliables -->
+      <button type="button" onclick="toggleModalSection('modal-extras', this)" class="mx-3 mt-2 flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-stone-50 border border-stone-200 text-[11px] font-black text-stone-600">💡 Suggestions &amp; marqueurs <span class="arrow">▾</span></button>
+      <div id="modal-extras" class="hidden">
+        <div id="modal-suggest-box" class="px-3 pt-2"></div>
+        <div class="px-3 pb-2 flex flex-wrap items-center gap-1.5 border-b border-stone-100">
+          <span class="text-[10px] font-black uppercase text-stone-400">Marquer :</span>
+          <button type="button" onclick="markSlotEvent('invites')" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-pink-50 border border-pink-200 text-pink-800 hover:bg-pink-100">🎉 Invités</button>
+          <button type="button" onclick="markSlotEvent('restaurant')" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100">🍽 Restaurant</button>
+          <button type="button" onclick="markSlotEvent('dehors')" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-lime-50 border border-lime-200 text-lime-800 hover:bg-lime-100">🌳 Dehors</button>
+          <button type="button" onclick="markSlotEvent('restes')" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-teal-50 border border-teal-200 text-teal-800 hover:bg-teal-100">♻️ Restes</button>
+          <span class="text-[10px] text-stone-400">(exclu des courses)</span>
         </div>
       </div>
 
@@ -503,7 +586,18 @@
     </div>
   </div>
 
-  <!-- MODALE SAISIE PRIX -->
+  <!-- ==================== MODALE 2 : FICHE RECETTE COMPLÈTE (STYLE RECIPE KEEPER) ==================== -->
+  <div id="recipe-modal" class="hidden fixed inset-0 bg-stone-900/70 z-[65] flex items-end md:items-center justify-center p-0 md:p-4">
+    <div class="bg-white w-full md:max-w-4xl rounded-t-3xl md:rounded-2xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="px-4 py-3 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2 bg-stone-50 no-print">
+        <div class="flex flex-wrap items-center gap-1.5" id="recipe-modal-actions"></div>
+        <button onclick="closeRecipeModal()" class="w-8 h-8 rounded-full bg-stone-200 text-stone-700 font-bold">✕</button>
+      </div>
+      <div id="recipe-modal-body" class="p-4 md:p-6 overflow-y-auto flex-1 space-y-6"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODALE 3 : SAISIE PRIX COMPACTE ==================== -->
   <div id="price-modal" class="hidden fixed inset-0 bg-stone-900/60 z-[75] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
     <div class="bg-white w-full md:max-w-xs rounded-t-2xl md:rounded-2xl p-4 space-y-3 shadow-2xl">
       <div class="flex items-center justify-between">
@@ -511,7 +605,7 @@
         <button onclick="closePriceModal()" class="w-7 h-7 rounded-full bg-stone-100 text-stone-500 font-bold text-xs">✕</button>
       </div>
       <div id="price-modal-label" class="text-xs font-bold text-stone-700"></div>
-      <p class="text-[10px] text-stone-400">Prix pour 1 kg (articles au poids), 1 L (liquides) ou 1 pièce/pack/boîte.</p>
+      <p class="text-[10px] text-stone-400">Prix pour 1 kg (au poids), 1 L (liquides) ou 1 pièce/pack/boîte.</p>
       <div class="flex items-center gap-2">
         <input type="number" id="price-modal-input" step="0.01" min="0" placeholder="Ex : 2.99" class="flex-1 px-3 py-2 border border-stone-300 rounded-xl text-sm font-black outline-none focus:border-emerald-500">
         <span class="text-sm font-black text-stone-500">€</span>
@@ -523,7 +617,7 @@
     </div>
   </div>
 
-  <!-- MODALE REVUE GÉNÉRATION COURSES -->
+  <!-- ==================== MODALE 4 : REVUE AVANT GÉNÉRATION COURSES ==================== -->
   <div id="gen-review-modal" class="hidden fixed inset-0 bg-stone-900/60 z-[60] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
     <div class="bg-white w-full md:max-w-lg rounded-t-3xl md:rounded-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
       <div class="p-4 border-b border-stone-200 flex items-center justify-between bg-stone-50">
@@ -531,23 +625,34 @@
           <div class="text-[10px] font-black uppercase text-emerald-600">Revue avant génération</div>
           <h3 class="font-extrabold text-base text-stone-900">🛒 Que mettre dans la liste ?</h3>
           <p id="gen-review-subtitle" class="text-[10px] text-stone-500"></p>
+          <div class="flex items-center gap-1.5 mt-1">
+            <button id="gr-mode-complete-btn" onclick="rerunGenReview('complete')" class="text-[10px] font-black px-2 py-0.5 rounded-full border border-emerald-300 bg-emerald-50 text-emerald-700">➕ Compléter</button>
+            <button id="gr-mode-replace-btn" onclick="rerunGenReview('replace')" class="text-[10px] font-black px-2 py-0.5 rounded-full border border-stone-200 bg-white text-stone-400">🔄 Remplacer</button>
+          </div>
         </div>
         <button onclick="cancelGenReview()" class="w-8 h-8 rounded-full bg-stone-200 text-stone-700 font-bold">✕</button>
       </div>
       <div id="gen-review-list" class="flex-1 overflow-y-auto p-3 space-y-2 bg-stone-50"></div>
-      <div class="p-3 border-t border-stone-200 bg-stone-50 flex gap-2">
-        <button onclick="cancelGenReview()" class="flex-1 bg-stone-200 text-stone-700 py-2.5 rounded-xl text-xs font-bold">Annuler</button>
-        <button onclick="applyGenReview()" class="flex-[2] bg-emerald-600 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-emerald-700">✓ Valider la liste</button>
+      <div class="p-3 border-t border-stone-200 bg-stone-50 space-y-2">
+        <div class="flex gap-2">
+          <button onclick="grToggleAllBuy(true)" class="flex-1 bg-white border border-stone-200 rounded-lg py-1.5 text-[11px] font-bold text-stone-600">Tout acheter</button>
+          <button onclick="grToggleAllBuy(false)" class="flex-1 bg-white border border-stone-200 rounded-lg py-1.5 text-[11px] font-bold text-stone-600">Rien acheter</button>
+          <button onclick="grToggleAllStock(false)" class="flex-1 bg-white border border-stone-200 rounded-lg py-1.5 text-[11px] font-bold text-stone-600">Ignorer le stock</button>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="cancelGenReview()" class="flex-1 bg-stone-200 text-stone-700 py-2.5 rounded-xl text-xs font-bold hover:bg-stone-300">Annuler</button>
+          <button onclick="applyGenReview()" class="flex-[2] bg-emerald-600 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-emerald-700">✓ Valider la liste</button>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- MODALE TRI & PROPOSITIONS IA -->
+  <!-- ==================== MODALE 5 : TRI & PROPOSITIONS IA ==================== -->
   <div id="ai-sort-modal" class="hidden fixed inset-0 bg-stone-900/60 z-[70] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
     <div class="bg-white w-full md:max-w-lg rounded-t-3xl md:rounded-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
       <div class="p-4 border-b border-stone-200 flex items-center justify-between bg-stone-50">
         <div>
-          <div class="text-[10px] font-black uppercase text-indigo-600">Assistant IA (liste uniquement)</div>
+          <div class="text-[10px] font-black uppercase text-indigo-600">Assistant IA (liste + stock)</div>
           <h3 class="font-extrabold text-base text-stone-900">🤖 Tri &amp; propositions IA</h3>
           <p id="ai-sort-subtitle" class="text-[10px] text-stone-500">Ne modifie jamais vos recettes.</p>
         </div>
@@ -557,6 +662,65 @@
       <div class="p-3 border-t border-stone-200 bg-stone-50 flex gap-2">
         <button onclick="closeAiSortModal()" class="flex-1 bg-stone-200 text-stone-700 py-2.5 rounded-xl text-xs font-bold">Annuler</button>
         <button onclick="applyAiSort()" class="flex-[2] bg-indigo-600 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-indigo-700">✓ Appliquer la sélection</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODALE 6 : RETRAIT INGRÉDIENTS PLAT SUPPRIMÉ ==================== -->
+  <div id="dish-remove-modal" class="hidden fixed inset-0 bg-stone-900/60 z-[70] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
+    <div class="bg-white w-full md:max-w-sm rounded-t-3xl md:rounded-2xl p-4 space-y-3 shadow-2xl">
+      <div class="text-sm font-extrabold text-stone-900">🗑 Plat retiré du planning</div>
+      <div id="dish-remove-text" class="text-xs text-stone-600"></div>
+      <div id="dish-remove-items" class="max-h-40 overflow-y-auto text-[11px] text-stone-700 space-y-1 bg-stone-50 rounded-lg p-2"></div>
+      <div class="flex gap-2">
+        <button onclick="closeDishRemoveModal(false)" class="flex-1 bg-stone-200 text-stone-700 py-2.5 rounded-xl text-xs font-bold hover:bg-stone-300">Garder dans la liste</button>
+        <button onclick="closeDishRemoveModal(true)" class="flex-1 bg-red-600 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-red-700">Retirer de la liste</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODALE 7 : CONDITIONNEMENT (AJOUT MANUEL) ==================== -->
+  <div id="variant-modal" class="hidden fixed inset-0 bg-stone-900/60 z-[60] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
+    <div class="bg-white w-full md:max-w-md rounded-t-2xl md:rounded-2xl shadow-2xl max-h-[85vh] flex flex-col">
+      <div class="px-4 py-3 border-b border-stone-100 flex items-center justify-between">
+        <div>
+          <h3 class="font-black text-sm text-stone-800">📦 Quel conditionnement ?</h3>
+          <p id="variant-modal-product" class="text-[11px] text-stone-500"></p>
+        </div>
+        <button onclick="closeVariantModal()" class="w-8 h-8 rounded-full bg-stone-100 text-stone-500 font-bold">✕</button>
+      </div>
+      <div id="variant-modal-options" class="p-3 space-y-1.5 overflow-y-auto"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODALE 8 : GESTION DES LIEUX DE STOCKAGE ==================== -->
+  <div id="loc-modal" class="hidden fixed inset-0 bg-stone-900/60 z-[60] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
+    <div class="bg-white w-full md:max-w-md rounded-t-2xl md:rounded-2xl shadow-2xl max-h-[88vh] flex flex-col">
+      <div class="px-4 py-3 border-b border-stone-100 flex items-center justify-between">
+        <div>
+          <h3 class="font-black text-sm text-stone-800">📍 Lieux de stockage</h3>
+          <p class="text-[11px] text-stone-500">Modifier le nom, changer l'icône, ajouter ou supprimer.</p>
+        </div>
+        <button onclick="closeLocModal()" class="w-8 h-8 rounded-full bg-stone-100 text-stone-500 font-bold">✕</button>
+      </div>
+      <div id="loc-modal-list" class="p-3 space-y-1.5 overflow-y-auto flex-1"></div>
+      <div class="p-3 border-t border-stone-100 bg-stone-50 space-y-2">
+        <div class="flex gap-2 items-center">
+          <input type="text" id="new-loc-icon" placeholder="🧺" maxlength="3" class="w-12 px-2 py-2 border border-stone-200 rounded-lg text-sm text-center outline-none focus:border-cyan-500">
+          <input type="text" id="new-loc-name" placeholder="Nouveau lieu (ex : Cellier, Garage...)" class="flex-1 px-2.5 py-2 border border-stone-200 rounded-lg text-xs outline-none focus:border-cyan-500">
+          <button onclick="addLocFromModal()" class="bg-cyan-600 text-white px-3 py-2 rounded-lg text-xs font-bold hover:bg-cyan-700">+ Ajouter</button>
+        </div>
+        <div class="flex flex-wrap gap-1 items-center">
+          <span class="text-[10px] font-bold text-stone-400 mr-0.5">Icônes :</span>
+          <button type="button" onclick="document.getElementById('new-loc-icon').value='🧺'" class="w-8 h-8 rounded-lg border border-stone-200 bg-white text-base hover:bg-stone-100">🧺</button>
+          <button type="button" onclick="document.getElementById('new-loc-icon').value='🍷'" class="w-8 h-8 rounded-lg border border-stone-200 bg-white text-base hover:bg-stone-100">🍷</button>
+          <button type="button" onclick="document.getElementById('new-loc-icon').value='🚗'" class="w-8 h-8 rounded-lg border border-stone-200 bg-white text-base hover:bg-stone-100">🚗</button>
+          <button type="button" onclick="document.getElementById('new-loc-icon').value='🧅'" class="w-8 h-8 rounded-lg border border-stone-200 bg-white text-base hover:bg-stone-100">🧅</button>
+          <button type="button" onclick="document.getElementById('new-loc-icon').value='🧃'" class="w-8 h-8 rounded-lg border border-stone-200 bg-white text-base hover:bg-stone-100">🧃</button>
+          <button type="button" onclick="document.getElementById('new-loc-icon').value='🪣'" class="w-8 h-8 rounded-lg border border-stone-200 bg-white text-base hover:bg-stone-100">🪣</button>
+          <button type="button" onclick="document.getElementById('new-loc-icon').value='🌿'" class="w-8 h-8 rounded-lg border border-stone-200 bg-white text-base hover:bg-stone-100">🌿</button>
+          <button type="button" onclick="document.getElementById('new-loc-icon').value='🏠'" class="w-8 h-8 rounded-lg border border-stone-200 bg-white text-base hover:bg-stone-100">🏠</button>
+        </div>
       </div>
     </div>
   </div>
@@ -579,8 +743,8 @@
   <script src="js/storage.js"></script>
   <script src="js/meals.js"></script>
   <script src="js/planning.js"></script>
-  <script src="js/shopping.js"></script>
   <script src="js/stock.js"></script>
+  <script src="js/shopping.js"></script>
   <script src="js/ai.js"></script>
   <script src="js/app.js"></script>
 </body>
