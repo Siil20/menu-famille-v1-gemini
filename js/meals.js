@@ -17,6 +17,34 @@ const COMMON_ING_UNITS = [
   "c. à s.", "c. à c.", "pincée(s)"
 ];
 
+const CLASSIC_ACCOMPANIMENTS = [
+  { name: "Semoule", type: "Divers", app: "Classique", ingredients: [{ name: "Semoule", qty: 2, unit: "sachet(s)" }] },
+  { name: "Pommes de terre vapeur", type: "Légumes", app: "TM7", ingredients: [{ name: "Pommes de terre", qty: 1, unit: "kg" }] },
+  { name: "Pommes de terre sautées", type: "Légumes", app: "Poêle", ingredients: [{ name: "Pommes de terre", qty: 1, unit: "kg" }, { name: "Beurre", qty: 30, unit: "g" }] },
+  { name: "Pommes dauphines", type: "Légumes", app: "Four", ingredients: [{ name: "Pommes dauphines surgelées", qty: 2, unit: "sachet(s)" }] },
+  { name: "Gnocchis à poêler", type: "Pâtes", app: "Poêle", ingredients: [{ name: "Gnocchis à poêler", qty: 750, unit: "g" }] },
+  { name: "Quinoa", type: "Divers", app: "Classique", ingredients: [{ name: "Quinoa", qty: 350, unit: "g" }] },
+  { name: "Boulgour", type: "Divers", app: "Classique", ingredients: [{ name: "Boulgour", qty: 350, unit: "g" }] },
+  { name: "Riz cantonais", type: "Divers", app: "Poêle", ingredients: [{ name: "Riz cantonais surgelé", qty: 2, unit: "sachet(s)" }] },
+  { name: "Haricots blancs", type: "Légumes", app: "Classique", ingredients: [{ name: "Haricots blancs", qty: 2, unit: "boîte(s)" }] },
+  { name: "Pois à la provençale", type: "Légumes", app: "Classique", ingredients: [{ name: "Pois à la provençale", qty: 2, unit: "boîte(s)" }] },
+  { name: "Petits pois", type: "Légumes", app: "Classique", ingredients: [{ name: "Petits pois", qty: 2, unit: "boîte(s)" }] },
+  { name: "Petits pois carottes", type: "Légumes", app: "Classique", ingredients: [{ name: "Petits pois carottes", qty: 2, unit: "boîte(s)" }] },
+  { name: "Brocolis vapeur", type: "Légumes", app: "TM7", ingredients: [{ name: "Brocoli", qty: 1, unit: "kg" }] },
+  { name: "Chou-fleur vapeur", type: "Légumes", app: "TM7", ingredients: [{ name: "Chou-fleur", qty: 1, unit: "pièce(s)" }] },
+  { name: "Ratatouille", type: "Légumes", app: "Classique", ingredients: [{ name: "Ratatouille", qty: 2, unit: "boîte(s)" }] },
+  { name: "Carottes Vichy", type: "Légumes", app: "Cookeo", ingredients: [{ name: "Carottes", qty: 800, unit: "g" }, { name: "Beurre", qty: 30, unit: "g" }] },
+  { name: "Fondue de poireaux", type: "Légumes", app: "TM7", ingredients: [{ name: "Poireaux", qty: 4, unit: "pièce(s)" }, { name: "Crème fraîche", qty: 20, unit: "cl" }, { name: "Beurre", qty: 30, unit: "g" }] },
+  { name: "Champignons poêlés", type: "Légumes", app: "Poêle", ingredients: [{ name: "Champignons de Paris", qty: 500, unit: "g" }, { name: "Ail", qty: 2, unit: "gousse(s)" }, { name: "Beurre", qty: 30, unit: "g" }] },
+  { name: "Purée de carottes", type: "Légumes", app: "TM7", ingredients: [{ name: "Carottes", qty: 800, unit: "g" }, { name: "Pommes de terre", qty: 300, unit: "g" }, { name: "Beurre", qty: 30, unit: "g" }] },
+  { name: "Purée de brocolis", type: "Légumes", app: "TM7", ingredients: [{ name: "Brocoli", qty: 700, unit: "g" }, { name: "Pommes de terre", qty: 300, unit: "g" }, { name: "Crème fraîche", qty: 15, unit: "cl" }] },
+  { name: "Légumes à couscous", type: "Légumes", app: "Classique", ingredients: [{ name: "Légumes à couscous", qty: 2, unit: "boîte(s)" }] },
+  { name: "Légumes italiens surgelés", type: "Légumes", app: "Poêle", ingredients: [{ name: "Légumes italiens surgelés", qty: 2, unit: "sachet(s)" }] },
+  { name: "Carottes râpées", type: "Légumes", app: "Classique", ingredients: [{ name: "Carottes râpées", qty: 500, unit: "g" }] },
+  { name: "Salade de tomates", type: "Légumes", app: "Classique", ingredients: [{ name: "Tomates", qty: 5, unit: "pièce(s)" }, { name: "Oignon rouge", qty: 1, unit: "pièce(s)" }] },
+  { name: "Salade de concombres", type: "Légumes", app: "Classique", ingredients: [{ name: "Concombres", qty: 2, unit: "pièce(s)" }] }
+];
+
 function makeCleanMealId() {
   return Date.now() * 1000 + ((++_mealIdSeq) % 1000);
 }
@@ -66,7 +94,6 @@ function cleanRecipeDirectionText(raw) {
   return s.replace(/^n(\d+\.)/, "$1").replace(/\s+/g, " ").trim();
 }
 
-// CORRIGÉ : espace obligatoire après "de la", "du", "des", "de" (plus de "de lardons" → "Rdons")
 function parseIngredientLine(rawLine) {
   let txt = decodeHtmlEntitiesDeep(rawLine || "")
     .replace(/<[^>]*>/g, " ")
@@ -299,6 +326,34 @@ function resetMealsLibraryOnly() {
   notify("🧹 Bibliothèque de plats vidée.");
 }
 
+// ==================== ACCOMPAGNEMENTS CLASSIQUES MANQUANTS ====================
+function getMissingClassicAccompaniments() {
+  const existing = new Set(meals.map(m => normalizeTitleKey(m.name)));
+  return CLASSIC_ACCOMPANIMENTS.filter(item => !existing.has(normalizeTitleKey(item.name)));
+}
+
+function addClassicAccompaniments() {
+  const missing = getMissingClassicAccompaniments();
+  if (!missing.length) { notify("Tous les accompagnements classiques sont déjà dans votre bibliothèque."); return; }
+  missing.forEach(item => {
+    meals.push({
+      id: makeCleanMealId(),
+      name: item.name,
+      course: "Plat d'accompagnement",
+      type: item.type,
+      app: item.app,
+      source: "Perso",
+      count: 0,
+      servings: defaultGuests || 5,
+      ingredients: item.ingredients.map(i => ({ ...i })),
+      portionUnit: null
+    });
+  });
+  saveMeals();
+  renderAll();
+  notify(`🥗 ${missing.length} accompagnement(s) classique(s) ajouté(s) à votre bibliothèque.`);
+}
+
 // ==================== FILTRES & RENDU BIBLIOTHÈQUE ====================
 function setFilter(f) { currentFilter = f; renderMealList(); }
 function setCourseFilter(c) { currentCourseFilter = c; renderMealList(); }
@@ -329,16 +384,25 @@ function renderMealList() {
   if (!container) return;
   renderCourseFilterBar();
 
-  const q = (document.getElementById("search-meal")?.value || "").toLowerCase();
+  const q = (document.getElementById("search-meal")?.value || "").trim();
   let filtered = meals;
   if (currentSourceFilter !== "Tous") filtered = filtered.filter(m => (m.source || "Perso") === currentSourceFilter);
   if (currentCourseFilter !== "Tous") filtered = filtered.filter(m => (m.course || "Plat principal") === currentCourseFilter);
   if (currentFilter !== "Tous") filtered = filtered.filter(m => m.type === currentFilter);
   if (currentAppFilter !== "Tous") filtered = filtered.filter(m => m.app === currentAppFilter);
-  if (q) filtered = filtered.filter(m => (m.name || "").toLowerCase().includes(q) || (m.ingredients || []).some(i => (i.name || "").toLowerCase().includes(q)));
+  if (q) filtered = filtered.filter(m => matchesSearchQuery(q, m.name, ...(m.ingredients || []).map(i => i.name)));
 
   document.getElementById("meal-count").textContent = filtered.length;
-  const sorted = [...filtered].sort((a, b) => currentSort === "alpha" ? (a.name || "").localeCompare(b.name || "", "fr") : (b.count || 0) - (a.count || 0));
+  const sorted = [...filtered].sort((a, b) => {
+    if (q) {
+      const aTitle = matchesSearchQuery(q, a.name) ? 1 : 0;
+      const bTitle = matchesSearchQuery(q, b.name) ? 1 : 0;
+      if (aTitle !== bTitle) return bTitle - aTitle;
+    }
+    return currentSort === "alpha"
+      ? (a.name || "").localeCompare(b.name || "", "fr")
+      : (b.count || 0) - (a.count || 0);
+  });
 
   container.innerHTML = sorted.map(meal => {
     const c = APP_COLORS[meal.app] || "stone";
@@ -388,11 +452,13 @@ function renderLibraryStats() {
   const valid = meals.filter(m => !EXCLUDED_MEAL_NAMES.includes((m.name || "").toLowerCase().trim()));
   const never = valid.filter(m => !(m.count > 0) && (m.ingredients || []).length > 0);
   const top = [...valid].filter(m => m.count > 0).sort((a, b) => (b.count || 0) - (a.count || 0)).slice(0, 5);
+  const missingSides = getMissingClassicAccompaniments();
   el.innerHTML = `
     <div class="flex flex-wrap gap-4 text-xs">
       <div><span class="font-black text-stone-500 uppercase text-[10px] block mb-1">Jamais cuisinés</span>${never.length ? never.slice(0, 5).map(m => `<button onclick="openRecipeModal('${m.id}')" class="inline-block bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5 mr-1 mb-1 font-semibold text-amber-900 hover:bg-amber-100">${escH(m.name)}</button>`).join("") : '<span class="text-stone-400">Tous testés</span>'}</div>
       <div><span class="font-black text-stone-500 uppercase text-[10px] block mb-1">Top 5 favoris</span>${top.length ? top.map(m => `<button onclick="openRecipeModal('${m.id}')" class="inline-block bg-orange-50 border border-orange-200 rounded-full px-2 py-0.5 mr-1 mb-1 font-semibold text-orange-900 hover:bg-orange-100">${escH(m.name)} ★${m.count}</button>`).join("") : '<span class="text-stone-400">—</span>'}</div>
-    </div>`;
+    </div>
+    ${missingSides.length ? `<div class="mt-2 pt-2 border-t border-stone-200"><button type="button" onclick="addClassicAccompaniments()" class="px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-bold hover:bg-sky-100">🥗 + Ajouter ${missingSides.length} accompagnement(s) classique(s) manquant(s)</button></div>` : ""}`;
 }
 
 // ==================== FICHE RECETTE COMPLÈTE ====================
@@ -592,7 +658,6 @@ function extractRKIngredients(node) {
       for (const p of ps) {
         const raw = (p.textContent || "").trim();
         if (!raw) continue;
-        // Coupe net si une recette mal exportée a collé la Préparation ou la Nutrition dans les ingrédients
         if (/^(pr[ée]paration|nutrition|partag[ée] par mon recipe keeper)\s*:?$/i.test(raw)) break;
         if (/^(plats|source|taille de portion|temps de)\s*:/i.test(raw)) { inHeaderNoise = true; continue; }
         if (/^ingr[ée]dients?\s*:?$/i.test(raw)) { inHeaderNoise = false; continue; }
