@@ -351,26 +351,32 @@
 
     <!-- ==================== VUE 6 : RÉGLAGES ==================== -->
     <div id="view-settings" class="hidden space-y-6 no-print">
+      <!-- Firebase (config masquée par défaut) -->
       <section class="bg-white p-5 rounded-2xl border-2 border-orange-200 shadow-xs space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-cloud text-orange-500 mr-2"></i> Synchronisation Famille (Firebase)</h3>
-            <p class="text-xs text-stone-500">Collez votre nouveau <code>firebaseConfig</code> JSON, connectez-vous avec Google. Planning, courses, affectations, quantités manuelles et photos sont synchronisés.</p>
+            <p class="text-xs text-stone-500">Connectez-vous avec Google pour synchroniser toute la famille.</p>
           </div>
-          <span id="fb-status-detail" class="text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-600">Non connecté (mode local)</span>
+          <div class="flex items-center gap-2">
+            <span id="fb-status-detail" class="text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-600">Non connecté</span>
+            <button type="button" onclick="toggleConfigBox('fb-config-box', this)" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-stone-100 text-stone-700 hover:bg-stone-200 border border-stone-200">⚙️ Modifier</button>
+          </div>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+
+        <div class="flex flex-wrap gap-2">
+          <button onclick="signInGoogle()" class="bg-red-500 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-red-600"><i class="fab fa-google mr-1"></i> Connexion Google</button>
+          <button onclick="disconnectFirebase()" class="px-4 py-2 bg-stone-100 text-stone-600 rounded-xl text-xs font-bold hover:bg-stone-200">Déconnecter</button>
+        </div>
+
+        <div id="fb-config-box" class="hidden pt-3 border-t border-orange-100 grid grid-cols-1 md:grid-cols-3 gap-3">
           <textarea id="fb-config-input" rows="4" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}' class="md:col-span-2 p-2.5 border border-stone-200 rounded-xl text-xs font-mono bg-stone-50 outline-none focus:border-orange-500"></textarea>
           <div class="space-y-2 flex flex-col justify-between">
             <div>
               <label class="text-[10px] font-black uppercase text-stone-500">Code / Nom du foyer :</label>
               <input type="text" id="fb-family-id" value="famille-brault" class="w-full px-3 py-1.5 border border-stone-200 rounded-xl text-xs font-bold bg-white mt-1">
             </div>
-            <div class="flex gap-2">
-              <button onclick="saveAndConnectFirebase()" class="flex-1 bg-orange-500 text-white py-2 rounded-xl text-xs font-bold hover:bg-orange-600">Connecter</button>
-              <button onclick="signInGoogle()" class="flex-1 bg-red-500 text-white py-2 rounded-xl text-xs font-bold hover:bg-red-600"><i class="fab fa-google mr-1"></i> Google</button>
-              <button onclick="disconnectFirebase()" class="px-3 py-2 bg-stone-100 text-stone-600 rounded-xl text-xs font-bold hover:bg-stone-200">Déconnecter</button>
-            </div>
+            <button onclick="saveAndConnectFirebase()" class="w-full bg-orange-500 text-white py-2 rounded-xl text-xs font-bold hover:bg-orange-600">Enregistrer &amp; Connecter</button>
           </div>
         </div>
       </section>
@@ -387,18 +393,25 @@
           <div id="stores-settings" class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start"></div>
         </section>
 
+        <!-- Assistant IA (config masquée par défaut) -->
         <section class="bg-white p-5 rounded-2xl border-2 border-fuchsia-200 shadow-xs space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-wand-magic-sparkles text-fuchsia-600 mr-2"></i> Assistant IA (Gemini)</h3>
-            <span id="ai-status" class="text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-600">Non configuré</span>
+            <div class="flex items-center gap-2">
+              <span id="ai-status" class="text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-600">Non configuré</span>
+              <button type="button" onclick="toggleConfigBox('ai-config-box', this)" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-stone-100 text-stone-700 hover:bg-stone-200 border border-stone-200">⚙️ Modifier</button>
+            </div>
           </div>
-          <p class="text-xs text-stone-600">Sert au tri/regroupement de la liste de courses et au scan photo du frigo/ticket. La clé reste sur cet appareil.</p>
-          <div class="flex flex-wrap gap-2 items-center">
-            <input type="text" id="gemini-key-input" placeholder="Clé API (AIza...)" class="flex-1 min-w-[200px] p-2.5 border border-stone-200 rounded-xl text-xs font-mono bg-stone-50 outline-none focus:border-fuchsia-500">
-            <button onclick="saveGeminiKey()" class="bg-fuchsia-600 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-700">💾 Enregistrer</button>
-            <button onclick="testGeminiKey()" class="bg-white border border-fuchsia-300 text-fuchsia-700 px-3 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-50">Tester</button>
+          <p class="text-xs text-stone-600">Sert au tri/regroupement de la liste de courses et au scan photo. La clé reste sur cet appareil.</p>
+
+          <div id="ai-config-box" class="hidden pt-2 border-t border-fuchsia-100 space-y-2">
+            <div class="flex flex-wrap gap-2 items-center">
+              <input type="password" id="gemini-key-input" placeholder="Clé API Gemini" class="flex-1 min-w-[180px] p-2.5 border border-stone-200 rounded-xl text-xs font-mono bg-stone-50 outline-none focus:border-fuchsia-500">
+              <button onclick="saveGeminiKey()" class="bg-fuchsia-600 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-700">💾 Enregistrer</button>
+              <button onclick="testGeminiKey()" class="bg-white border border-fuchsia-300 text-fuchsia-700 px-3 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-50">Tester</button>
+            </div>
+            <div id="ai-test-status" class="text-xs font-semibold"></div>
           </div>
-          <div id="ai-test-status" class="text-xs font-semibold"></div>
         </section>
 
         <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs space-y-3">
@@ -490,7 +503,7 @@
     </div>
   </div>
 
-  <!-- MODALE SAISIE PRIX (compacte pour mobile) -->
+  <!-- MODALE SAISIE PRIX -->
   <div id="price-modal" class="hidden fixed inset-0 bg-stone-900/60 z-[75] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
     <div class="bg-white w-full md:max-w-xs rounded-t-2xl md:rounded-2xl p-4 space-y-3 shadow-2xl">
       <div class="flex items-center justify-between">
