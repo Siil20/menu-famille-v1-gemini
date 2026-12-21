@@ -15,6 +15,13 @@ function notify(msg) {
   window._noticeTimer = setTimeout(() => bar.classList.add("hidden"), 4500);
 }
 
+function toggleConfigBox(id, btn) {
+  const box = document.getElementById(id);
+  if (!box) return;
+  const isHidden = box.classList.toggle("hidden");
+  if (btn) btn.textContent = isHidden ? "⚙️ Modifier" : "✕ Fermer";
+}
+
 function updateDefaultGuests() {
   defaultGuests = Math.max(1, parseInt(document.getElementById("default-guests").value) || 5);
   safeStorage.setItem("g1_defaultGuests", String(defaultGuests));
