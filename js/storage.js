@@ -24,8 +24,21 @@ function safeJsonParse(key, fallback) {
   }
 }
 
-// Clé de normalisation CONSERVATRICE : garde les variantes distinctes
-// (ex: "oignon" vs "oignon rouge", "steak haché vrac" vs "steak haché individuel")
+function escH(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function escA(s) {
+  return String(s == null ? "" : s).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+// Clé CONSERVATRICE : préserve les variantes distinctes
+// ("oignon" != "oignon rouge", "purée de tomates" != "tomates", "steak haché en vrac" != "steak haché")
 function normalizeIngredientKey(rawName) {
   return String(rawName || "")
     .toLowerCase()
@@ -33,6 +46,22 @@ function normalizeIngredientKey(rawName) {
     .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     .replace(/^(des |de la |du |de l'|d'|un |une |les |le |la )/, "")
     .replace(/\s+/g, " ");
+}
+
+// Clé SOUPLE utilisée UNIQUEMENT pour alerter qu'un produit proche existe déjà en stock
+// (ex: "Fromage râpé" ↔ "Fromage rape", "Steak haché" ↔ "Steack haché fil 500g")
+function looseIngredientTokens(rawName) {
+  const STOP = new Set(["de", "du", "des", "d", "la", "le", "les", "l", "a", "au", "aux", "en", "et", "frais", "fraiche", "surgele", "surgelee", "conserve"]);
+  return String(rawName || "")
+    .toLowerCase()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/steack/g, "steak")
+    .replace(/knaki|kancki/g, "knacki")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(w => w.length > 2 && !STOP.has(w) && !/^\d+(g|kg|ml|cl|l)?$/.test(w))
+    .map(w => w.replace(/(e?s|x)$/, ""));
 }
 
 function normalizeTitleKey(str) {
@@ -45,24 +74,48 @@ function normalizeTitleKey(str) {
     .trim();
 }
 
+function safeDocId(str) {
+  const cleaned = String(str || "")
+    .toLowerCase()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 120);
+  return cleaned || ("id-" + Date.now());
+}
+
 function localISODate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function addDaysISO(iso, days) {
+  const [y, m, d] = String(iso).split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + days);
+  return localISODate(dt);
 }
 
 function currentSaturdayISO() {
   const d = new Date();
   const day = d.getDay();
-  // Samedi = 6. Si dimanche (0), on remonte au samedi d'hier (-1).
   const diff = day === 0 ? -1 : (6 - day);
   d.setDate(d.getDate() + diff);
   return localISODate(d);
 }
 
-// État global de l'application (V1 Gemini — tout vide de base, semaines indépendantes par date)
+function baseOf(qty, unit) {
+  let q = parseFloat(qty) || 0;
+  let u = (unit || "pièce(s)").trim();
+  if (u === "kg") { q *= 1000; u = "g"; }
+  if (u === "L" || u === "cl") { q *= (u === "cl" ? 10 : 1000); u = "ml"; }
+  return { qty: q, unit: u };
+}
+
+// ==================== ÉTAT GLOBAL (V1 GEMINI) ====================
 let meals = safeJsonParse("g1_meals", []);
-let weeksData = safeJsonParse("g1_weeks", {}); // { "YYYY-MM-DD": { "midi-0": [...], "soir-6": [...] } }
+let weeksData = safeJsonParse("g1_weeks", {}); // { "YYYY-MM-DD": { "midi-0": [...], ... } }
 let startDate = safeStorage.getItem("g1_startDate") || currentSaturdayISO();
-let defaultGuests = parseInt(safeStorage.getItem("g1_defaultGuests")) || 5;
+let defaultGuests = parseInt(safeStorage.getItem("g1_defaultGuests"), 10) || 5;
 let shoppingList = safeJsonParse("g1_shoppingList", []);
 let recurringGroups = safeJsonParse("g1_recurringGroups", []);
 let shoppingHistory = safeJsonParse("g1_shoppingHistory", []);
@@ -77,9 +130,12 @@ let aislesConfig = safeJsonParse("g1_aislesConfig", {
 let stock = safeJsonParse("g1_stock", []);
 let stockLocations = safeJsonParse("g1_stockLocations", DEFAULT_STOCK_LOCATIONS.map(l => ({ ...l })));
 let vacationMode = safeJsonParse("g1_vacationMode", false);
-let mealPhotos = safeJsonParse("g1_mealPhotos", {}); // Cache local + sous-collection Firestore
 
-// Sync Firebase
+// Caches locaux des sous-collections Firestore (photos et fiches recettes complètes)
+let mealPhotos = safeJsonParse("g1_mealPhotos", {});
+let recipeDetails = safeJsonParse("g1_recipeDetails", {});
+
+// Synchronisation Firebase
 let db = null;
 let unsubscribeFirestore = null;
 let isApplyingRemoteUpdate = false;
@@ -103,35 +159,103 @@ function saveStock() { markLocalWrite(); safeStorage.setItem("g1_stock", JSON.st
 function saveStockLocations() { markLocalWrite(); safeStorage.setItem("g1_stockLocations", JSON.stringify(stockLocations)); syncToCloud(); }
 function saveVacationMode() { markLocalWrite(); safeStorage.setItem("g1_vacationMode", JSON.stringify(vacationMode)); syncToCloud(); }
 
-// Sauvegarde photo dans la sous-collection Firestore families/{id}/photos/{photoKey}
-async function saveMealPhoto(titleKey, dataUrl) {
-  if (!titleKey || !dataUrl) return;
-  mealPhotos[titleKey] = dataUrl;
+// Corrige les anciennes normKey trop larges héritées de la V7 (ex: "Purée de tomates" stocké sous "tomates")
+function fixStockNormKeys() {
+  let changed = false;
+  if (!Array.isArray(stock)) { stock = []; return false; }
+  stock.forEach(s => {
+    if (!s || !s.name) return;
+    const expected = normalizeIngredientKey(s.name);
+    if (s.normKey !== expected) {
+      s.normKey = expected;
+      changed = true;
+    }
+  });
+  if (changed) safeStorage.setItem("g1_stock", JSON.stringify(stock));
+  return changed;
+}
+
+// ==================== SOUS-COLLECTIONS FIRESTORE : PHOTOS & FICHES RECETTES ====================
+async function saveMealPhoto(rawKey, dataUrl) {
+  if (!rawKey || !dataUrl) return;
+  const docKey = safeDocId(rawKey);
+  mealPhotos[docKey] = dataUrl;
   try { safeStorage.setItem("g1_mealPhotos", JSON.stringify(mealPhotos)); } catch (e) {}
   if (db && cloudEverConnected) {
     const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
     try {
-      await db.collection("families").doc(familyId).collection("photos").doc(titleKey).set({
+      await db.collection("families").doc(familyId).collection("photos").doc(docKey).set({
         dataUrl,
         updatedAt: new Date().toISOString()
       });
-    } catch (e) { console.warn("Erreur upload photo:", e); }
+    } catch (e) { console.warn("Upload photo impossible :", e); }
   }
+}
+
+function getMealPhoto(meal) {
+  if (!meal) return null;
+  if (meal.photoKey && mealPhotos[meal.photoKey]) return mealPhotos[meal.photoKey];
+  if (meal.rkId && mealPhotos[safeDocId(meal.rkId)]) return mealPhotos[safeDocId(meal.rkId)];
+  const k1 = safeDocId(normalizeTitleKey(meal.name));
+  if (mealPhotos[k1]) return mealPhotos[k1];
+  if (typeof fuzzyRecipeKey === "function") {
+    const k2 = safeDocId(fuzzyRecipeKey(meal.name));
+    if (mealPhotos[k2]) return mealPhotos[k2];
+  }
+  return null;
+}
+
+async function saveRecipeDetail(rawKey, detailObj) {
+  if (!rawKey || !detailObj) return;
+  const docKey = safeDocId(rawKey);
+  recipeDetails[docKey] = detailObj;
+  try { safeStorage.setItem("g1_recipeDetails", JSON.stringify(recipeDetails)); } catch (e) {}
+  if (db && cloudEverConnected) {
+    const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
+    try {
+      await db.collection("families").doc(familyId).collection("recipes").doc(docKey).set({
+        ...detailObj,
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+    } catch (e) { console.warn("Upload fiche recette impossible :", e); }
+  }
+}
+
+async function fetchRecipeDetail(meal) {
+  if (!meal) return null;
+  const docKey = safeDocId(meal.detailKey || meal.rkId || normalizeTitleKey(meal.name));
+  if (recipeDetails[docKey]) return recipeDetails[docKey];
+  if (db && cloudEverConnected) {
+    const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
+    try {
+      const snap = await db.collection("families").doc(familyId).collection("recipes").doc(docKey).get();
+      if (snap.exists) {
+        recipeDetails[docKey] = snap.data();
+        try { safeStorage.setItem("g1_recipeDetails", JSON.stringify(recipeDetails)); } catch (e) {}
+        return recipeDetails[docKey];
+      }
+    } catch (e) { console.warn("Lecture fiche recette impossible :", e); }
+  }
+  return null;
 }
 
 async function loadPhotosFromCloud(familyId) {
   if (!db) return;
   try {
     const snap = await db.collection("families").doc(familyId).collection("photos").get();
+    let count = 0;
     snap.forEach(doc => {
       const d = doc.data();
-      if (d && d.dataUrl) mealPhotos[doc.id] = d.dataUrl;
+      if (d && d.dataUrl) { mealPhotos[doc.id] = d.dataUrl; count++; }
     });
-    try { safeStorage.setItem("g1_mealPhotos", JSON.stringify(mealPhotos)); } catch (e) {}
-    if (typeof renderMealList === "function") renderMealList();
-  } catch (e) { console.warn("Chargement photos impossible:", e); }
+    if (count) {
+      try { safeStorage.setItem("g1_mealPhotos", JSON.stringify(mealPhotos)); } catch (e) {}
+      if (typeof renderMealList === "function") renderMealList();
+    }
+  } catch (e) { console.warn("Chargement photos cloud :", e); }
 }
 
+// ==================== CONNEXION FIREBASE ====================
 function initFirebaseFromStorage() {
   const savedCfg = safeStorage.getItem("g1_fbConfig");
   const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
@@ -169,6 +293,7 @@ function saveAndConnectFirebase() {
     safeStorage.setItem("g1_fbConfig", JSON.stringify(cfg));
     safeStorage.setItem("g1_fbFamilyId", familyId);
     connectFirebase(cfg, familyId);
+    document.getElementById("fb-config-box")?.classList.add("hidden");
   } catch (e) {
     alert("Format Firebase invalide. Copiez le bloc { \"apiKey\": ... }.");
   }
@@ -213,11 +338,10 @@ function connectFirebase(cfg, familyId) {
           if (data.itemPrices && typeof data.itemPrices === "object") itemPrices = data.itemPrices;
           if (Array.isArray(data.stores) && data.stores.length) stores = data.stores;
           if (data.aislesConfig && typeof data.aislesConfig === "object") aislesConfig = data.aislesConfig;
-          if (Array.isArray(data.stock)) stock = data.stock;
+          if (Array.isArray(data.stock)) { stock = data.stock; fixStockNormKeys(); }
           if (Array.isArray(data.stockLocations) && data.stockLocations.length) stockLocations = data.stockLocations;
           if (data.vacationMode !== undefined) vacationMode = !!data.vacationMode;
 
-          // Persistance locale complète
           safeStorage.setItem("g1_meals", JSON.stringify(meals));
           safeStorage.setItem("g1_weeks", JSON.stringify(weeksData));
           safeStorage.setItem("g1_startDate", startDate);
@@ -234,6 +358,7 @@ function connectFirebase(cfg, familyId) {
           safeStorage.setItem("g1_stockLocations", JSON.stringify(stockLocations));
           safeStorage.setItem("g1_vacationMode", JSON.stringify(vacationMode));
 
+          if (typeof populateStoreSelects === "function") populateStoreSelects();
           if (typeof renderAll === "function") renderAll();
         } finally {
           isApplyingRemoteUpdate = false;
@@ -325,12 +450,12 @@ function updateSyncUI(connected, info) {
   }
 }
 
-// Snapshots quotidiens
+// ==================== SNAPSHOTS & EXPORT / IMPORT ====================
 function snapshotDaily() {
   try {
     const today = localISODate(new Date());
     const snaps = safeJsonParse("g1_dailySnapshots", {});
-    snaps[today] = { at: new Date().toISOString(), meals, weeksData, shoppingList, aislesConfig };
+    snaps[today] = { at: new Date().toISOString(), meals, weeksData, shoppingList, aislesConfig, stock };
     Object.keys(snaps).sort().reverse().slice(7).forEach(k => delete snaps[k]);
     safeStorage.setItem("g1_dailySnapshots", JSON.stringify(snaps));
   } catch (e) {}
@@ -345,17 +470,17 @@ function restoreLatestSnapshot() {
   const keys = Object.keys(snaps).sort().reverse();
   if (!keys.length) { notify("Aucun snapshot disponible."); return; }
   const s = snaps[keys[0]];
-  if (!confirm(`Restaurer la sauvegarde du ${keys[0]} ?`)) return;
+  if (!confirm(`Restaurer la sauvegarde automatique du ${keys[0]} ?`)) return;
   if (Array.isArray(s.meals)) meals = s.meals;
   if (s.weeksData) weeksData = s.weeksData;
   if (Array.isArray(s.shoppingList)) shoppingList = s.shoppingList;
   if (s.aislesConfig) aislesConfig = s.aislesConfig;
-  saveMeals(); saveWeeks(); saveShoppingList(); saveAislesConfig();
+  if (Array.isArray(s.stock)) stock = s.stock;
+  saveMeals(); saveWeeks(); saveShoppingList(); saveAislesConfig(); saveStock();
   renderAll();
   notify(`⏪ Snapshot du ${keys[0]} restauré.`);
 }
 
-// Export / Import JSON complet
 function exportData() {
   const payload = {
     version: "g1",
@@ -375,7 +500,7 @@ function importData(e) {
   const file = e.target.files[0];
   if (!file) return;
   e.target.value = "";
-  if (!confirm("Importer ce fichier ? Les données actuelles seront remplacées.")) return;
+  if (!confirm("Importer ce fichier complet ? Les données actuelles seront remplacées.")) return;
   const r = new FileReader();
   r.onload = (ev) => {
     try {
@@ -392,7 +517,7 @@ function importData(e) {
       if (d.itemPrices) itemPrices = d.itemPrices;
       if (Array.isArray(d.stores) && d.stores.length) stores = d.stores;
       if (d.aislesConfig) aislesConfig = d.aislesConfig;
-      if (Array.isArray(d.stock)) stock = d.stock;
+      if (Array.isArray(d.stock)) { stock = d.stock; fixStockNormKeys(); }
       if (Array.isArray(d.stockLocations) && d.stockLocations.length) stockLocations = d.stockLocations;
       if (d.vacationMode !== undefined) vacationMode = !!d.vacationMode;
 
@@ -401,8 +526,36 @@ function importData(e) {
       saveStores(); saveAislesConfig(); saveStock(); saveStockLocations(); saveVacationMode();
       safeStorage.setItem("g1_startDate", startDate);
       safeStorage.setItem("g1_defaultGuests", String(defaultGuests));
+      if (typeof populateStoreSelects === "function") populateStoreSelects();
       renderAll();
-      notify("✅ Import JSON réussi.");
+      notify("✅ Import JSON complet réussi.");
+    } catch (err) {
+      alert("Fichier JSON invalide : " + err.message);
+    }
+  };
+  r.readAsText(file);
+}
+
+// Import sélectif : garde les plats et le planning actuels, récupère uniquement Stock / Rayons / Récurrents / Affectations / Prix
+function importSettingsAndStockOnly(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = "";
+  if (!confirm("Importer uniquement Stock, Lieux, Enseignes/Rayons, Récurrents, Affectations et Prix depuis ce JSON ?\n(Vos plats et votre planning actuels ne seront pas touchés.)")) return;
+  const r = new FileReader();
+  r.onload = (ev) => {
+    try {
+      const d = JSON.parse(ev.target.result);
+      if (Array.isArray(d.stock)) { stock = d.stock; fixStockNormKeys(); saveStock(); }
+      if (Array.isArray(d.stockLocations) && d.stockLocations.length) { stockLocations = d.stockLocations; saveStockLocations(); }
+      if (Array.isArray(d.stores) && d.stores.length) { stores = d.stores; saveStores(); }
+      if (d.aislesConfig) { aislesConfig = d.aislesConfig; saveAislesConfig(); }
+      if (Array.isArray(d.recurringGroups)) { recurringGroups = d.recurringGroups; saveRecurring(); }
+      if (d.productPrefs) { productPrefs = d.productPrefs; saveProductPrefs(); }
+      if (d.itemPrices) { itemPrices = d.itemPrices; saveItemPrices(); }
+      if (typeof populateStoreSelects === "function") populateStoreSelects();
+      renderAll();
+      notify("✅ Stock, rayons, récurrents et affectations importés (plats intacts).");
     } catch (err) {
       alert("Fichier JSON invalide : " + err.message);
     }
