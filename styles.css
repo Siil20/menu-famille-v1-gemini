@@ -1,0 +1,55 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap');
+
+body {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  background-color: #fafaf9;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.slot-active {
+  background-color: #fff7ed;
+  border: 2px dashed #fb923c !important;
+  cursor: pointer;
+}
+
+.slot-filled {
+  background-color: #ffffff;
+  cursor: pointer;
+  transition: all 0.15s;
+  border: 1px solid #e7e5e4 !important;
+}
+
+.slot-filled:hover {
+  border-color: #fb923c !important;
+  background-color: #fffaf5;
+}
+
+.drag-over {
+  background-color: #ffedd5 !important;
+  border-style: solid !important;
+  transform: scale(1.01);
+  z-index: 20;
+}
+
+.filter-btn.active { background-color: #57534e; color: white; border-color: #57534e; }
+.app-filter-btn.active { background-color: #f97316; color: white; border-color: #f97316; }
+.source-filter-btn.active { background-color: #7c3aed; color: white; border-color: #7c3aed; }
+.tab-btn.active { background-color: #1c1917; color: #ffffff; }
+
+@media print {
+  @page { size: A4 landscape; margin: 5mm; }
+  .no-print { display: none !important; }
+  body { background-color: white !important; padding: 0 !important; margin: 0 !important; }
+  #view-planning { display: block !important; }
+  #view-library, #view-shopping, #view-stock, #view-memory, #view-settings, #mobile-day-view, #bottom-nav { display: none !important; }
+  #desktop-grid-view { display: block !important; }
+  main { padding: 0 !important; margin: 0 !important; max-width: 100% !important; width: 100% !important; }
+  section { page-break-inside: avoid; margin-bottom: 4mm !important; }
+  table { width: 100% !important; table-layout: fixed; border-collapse: collapse; border: 2px solid #000 !important; }
+  th { font-size: 11px !important; padding: 2px !important; background-color: #f3f4f6 !important; border: 1px solid #000 !important; }
+  td { height: 85px !important; padding: 3px !important; border: 1px solid #000 !important; vertical-align: top; }
+  .meal-title { font-size: 13px !important; line-height: 1.05 !important; font-weight: 800 !important; color: #000 !important; }
+  .date-display { font-size: 10px !important; display: block !important; color: #333 !important; }
+  .app-tag { font-size: 8px !important; border: 1px solid #000 !important; padding: 0 2px !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
