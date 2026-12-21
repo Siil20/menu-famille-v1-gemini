@@ -1,6 +1,6 @@
 let draggedSlotRef = null;
 let mobileDayIndex = 0;
-let activeModalRef = null; // { weekKey: "YYYY-MM-DD", slotKey: "midi-0" }
+let activeModalRef = null;
 let modalSourceFilter = "Tous";
 let modalCourseFilter = "Tous";
 let modalTypeFilter = "Tous";
@@ -77,7 +77,6 @@ function updateDates() {
   renderMobileDay();
 }
 
-// Navigation glissante d'1 semaine : chaque semaine est indépendante et vide par défaut
 function shiftWeek(delta) {
   startDate = addDaysISO(startDate, delta * 7);
   safeStorage.setItem("g1_startDate", startDate);
@@ -99,7 +98,7 @@ function jumpToCurrentWeek() {
   syncToCloud();
   renderPlanning();
   renderMobileDay();
-  notify("🏠 Retour à la semaine en cours.");
+  notify(`🏠 Semaine en cours (du ${formatDateShort(target)}).`);
 }
 
 function renderPlanning() {
@@ -126,7 +125,12 @@ function renderPlanning() {
       for (let d = 0; d < 7; d++) {
         const sk = `${s}-${d}`;
         const entries = getEntries(wk, sk);
-        html += `<td id="cell-${wk}-${sk}" onclick="openSlotModal('${wk}', '${sk}')" ondragstart="handleDragStart(event, '${wk}', '${sk}')" ondragover="handleDragOver(event, '${wk}', '${sk}')" ondragleave="handleDragLeave(event, '${wk}', '${sk}')" ondrop="handleDrop(event, '${wk}', '${sk}')" draggable="${entries.length ? "true" : "false"}" class="p-1.5 border-r border-stone-200 h-32 ${entries.length ? "slot-filled" : "slot-active"} relative group transition-all align-top">${entries.length ? renderEntriesInCell(entries) : '<div class="h-full flex items-center justify-center text-orange-300 opacity-0 group-hover:opacity-100 text-xs font-bold">+</div>'}</td>`;
+        const realEntries = entries.filter(e => e && !e.isEvent);
+        const allCooked = realEntries.length > 0 && realEntries.every(e => !!e.cooked);
+        const cellBg = entries.length
+          ? (allCooked ? "slot-filled bg-emerald-50/70" : "slot-filled")
+          : "slot-active";
+        html += `<td id="cell-${wk}-${sk}" onclick="openSlotModal('${wk}', '${sk}')" ondragstart="handleDragStart(event, '${wk}', '${sk}')" ondragover="handleDragOver(event, '${wk}', '${sk}')" ondragleave="handleDragLeave(event, '${wk}', '${sk}')" ondrop="handleDrop(event, '${wk}', '${sk}')" draggable="${entries.length ? "true" : "false"}" class="p-1.5 border-r border-stone-200 h-32 ${cellBg} relative group transition-all align-top">${entries.length ? renderEntriesInCell(entries) : '<div class="h-full flex items-center justify-center text-orange-300 opacity-0 group-hover:opacity-100 text-xs font-bold">+</div>'}</td>`;
       }
       tr.innerHTML = html;
       grid.appendChild(tr);
@@ -152,14 +156,17 @@ function renderEntriesInCell(entries) {
   const c = APP_COLORS[first.app] || "stone";
   const isRK = first.source === "RecipeKeeper";
   const srcSet = shoppingSourceSet();
+  const anyCooked = entries.some(e => !!e.cooked);
+
   const lines = entries.map((e, idx) => {
     const showPortions = e.guests !== defaultGuests || entries.length > 1 || isEntryUnit(e);
+    const doneIcon = e.cooked ? `<span class="mr-0.5" title="Plat réalisé">✅</span>` : "";
     const guestBadge = showPortions && !e.isEvent ? `<span class="ml-1 px-1 py-0.2 rounded bg-orange-100 text-orange-800 text-[9px] font-black">${entryPortionLabel(e)}</span>` : "";
-    const cartBadge = (!e.isEvent && srcSet.has(entrySourceLabel(e))) ? `<span class="ml-0.5 text-[9px]" title="Ingrédients dans la liste de courses">🛒</span>` : "";
+    const cartBadge = (!e.isEvent && srcSet.has(entrySourceLabel(e))) ? `<span class="ml-0.5 text-[9px]" title="Dans la liste de courses">🛒</span>` : "";
     if (idx === 0) {
-      return `<div class="meal-title font-extrabold text-stone-900 text-xs leading-tight">${escH(e.name)}${guestBadge}${cartBadge}</div>`;
+      return `<div class="meal-title font-extrabold ${e.cooked ? "text-emerald-900" : "text-stone-900"} text-xs leading-tight">${doneIcon}${escH(e.name)}${guestBadge}${cartBadge}</div>`;
     }
-    return `<div class="text-[11px] font-bold text-stone-700 leading-tight pl-1.5 border-l-2 border-orange-400 mt-0.5">+ ${escH(e.name)}${guestBadge}${cartBadge}</div>`;
+    return `<div class="text-[11px] font-bold ${e.cooked ? "text-emerald-800 border-emerald-400" : "text-stone-700 border-orange-400"} leading-tight pl-1.5 border-l-2 mt-0.5">+ ${doneIcon}${escH(e.name)}${guestBadge}${cartBadge}</div>`;
   }).join("");
 
   return `<div class="h-full flex flex-col justify-between overflow-hidden text-left pointer-events-none">
@@ -168,6 +175,7 @@ function renderEntriesInCell(entries) {
       <div class="flex items-center gap-1">
         <span class="app-tag text-[8px] px-1.5 py-0.5 bg-${c}-100 text-${c}-800 rounded uppercase font-black border border-${c}-200">${escH(first.app || "Classique")}</span>
         ${isRK ? `<span class="no-print text-[8px] px-1 py-0.5 bg-purple-100 text-purple-800 rounded font-black border border-purple-200">RK</span>` : ""}
+        ${anyCooked ? `<span class="no-print text-[8px] px-1 py-0.5 bg-emerald-100 text-emerald-800 rounded font-black border border-emerald-200">FAIT</span>` : ""}
       </div>
       <span class="text-[9px] text-stone-400 font-bold no-print">${entries.length > 1 ? entries.length + " plats" : ""}</span>
     </div>
@@ -208,12 +216,12 @@ function renderMobileDay() {
         const mealDef = findMealDefForEntry(e);
         const photo = mealDef ? getMealPhoto(mealDef) : null;
         return `
-          <div class="flex items-center justify-between gap-2 bg-stone-50 p-2.5 rounded-xl border border-stone-100">
+          <div class="flex items-center justify-between gap-2 ${e.cooked ? "bg-emerald-50/70 border-emerald-200" : "bg-stone-50 border-stone-100"} p-2.5 rounded-xl border">
             <div class="flex items-center gap-2.5 min-w-0 flex-1">
               ${photo ? `<img src="${photo}" alt="" class="w-10 h-10 rounded-lg object-cover shrink-0 border border-stone-200">` : ""}
               <div class="min-w-0 flex-1">
-                <div class="font-extrabold text-sm text-stone-900 flex items-center gap-1.5 flex-wrap">
-                  <span>${idx > 0 ? "+ " : ""}${escH(e.name)}</span>
+                <div class="font-extrabold text-sm ${e.cooked ? "text-emerald-900" : "text-stone-900"} flex items-center gap-1.5 flex-wrap">
+                  <span>${e.cooked ? "✅ " : ""}${idx > 0 ? "+ " : ""}${escH(e.name)}</span>
                   ${e.source === "RecipeKeeper" ? '<span class="text-[9px] px-1.5 py-0.5 bg-purple-100 text-purple-800 rounded font-black">RK</span>' : ""}
                   ${(!e.isEvent && srcSet.has(entrySourceLabel(e))) ? '<span class="text-[11px]" title="Dans les courses">🛒</span>' : ""}
                 </div>
@@ -234,7 +242,7 @@ function renderMobileDay() {
   });
 }
 
-// ==================== MODALE COMPOSITION DU REPAS (V7 COMPLÈTE + MINIATURES + FICHE RECETTE) ====================
+// ==================== MODALE COMPOSITION DU REPAS ====================
 function toggleModalSection(id, btn) {
   const el = document.getElementById(id);
   if (!el) return;
@@ -274,6 +282,15 @@ function closeSlotModal() {
   activeModalRef = null;
 }
 
+function toggleEntryCooked(idx) {
+  if (!activeModalRef) return;
+  const arr = getEntries(activeModalRef.weekKey, activeModalRef.slotKey);
+  if (!arr[idx]) return;
+  arr[idx].cooked = !arr[idx].cooked;
+  saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries();
+  notify(arr[idx].cooked ? `✅ « ${arr[idx].name} » marqué comme réalisé.` : `↩️ « ${arr[idx].name} » remis à faire.`);
+}
+
 function renderModalCurrentEntries() {
   const container = document.getElementById("modal-current-entries");
   if (!container || !activeModalRef) return;
@@ -287,14 +304,14 @@ function renderModalCurrentEntries() {
     const mealDef = findMealDefForEntry(e);
     const photo = mealDef ? getMealPhoto(mealDef) : null;
     return `
-      <div class="flex items-center justify-between gap-2 bg-white px-3 py-2.5 rounded-xl border ${e.isEvent ? "border-pink-200 bg-pink-50/50" : "border-orange-300 shadow-2xs"}">
+      <div class="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border ${e.isEvent ? "border-pink-200 bg-pink-50/50" : (e.cooked ? "border-emerald-300 bg-emerald-50/60" : "border-orange-300 bg-white shadow-2xs")}">
         <div class="flex items-center gap-2 min-w-0 flex-1">
           ${photo ? `<img src="${photo}" alt="" class="w-10 h-10 rounded-lg object-cover shrink-0 border border-stone-200">` : ""}
           <div class="min-w-0 flex-1">
-            <div class="text-sm font-extrabold text-stone-900 flex items-center gap-1 flex-wrap">
-              <span>${idx > 0 ? "+ " : ""}${escH(e.name)}</span>
+            <div class="text-sm font-extrabold ${e.cooked ? "text-emerald-900" : "text-stone-900"} flex items-center gap-1 flex-wrap">
+              <span>${e.cooked ? "✅ " : ""}${idx > 0 ? "+ " : ""}${escH(e.name)}</span>
               ${e.source === "RecipeKeeper" ? '<span class="text-[9px] px-1 bg-purple-100 text-purple-800 rounded font-black">RK</span>' : ""}
-              ${(!e.isEvent && srcSet.has(entrySourceLabel(e))) ? '<span class="text-[11px]" title="Ingrédients dans les courses">🛒</span>' : ""}
+              ${(!e.isEvent && srcSet.has(entrySourceLabel(e))) ? '<span class="text-[11px]" title="Dans les courses">🛒</span>' : ""}
             </div>
             <span class="text-[10px] font-black uppercase text-stone-400">${escH(e.app || "Classique")}</span>
           </div>
@@ -305,7 +322,8 @@ function renderModalCurrentEntries() {
             <input type="number" min="1" max="50" value="${e.guests || defaultGuests}" onchange="setEntryGuestsExact(${idx}, this.value)" class="w-9 bg-transparent text-xs font-extrabold text-orange-700 text-center outline-none">
             <span class="text-[11px] font-bold text-orange-700 pr-0.5">${isEntryUnit(e) ? "🥧" : "p"}</span>
             <button onclick="changeEntryGuests(${idx}, 1)" class="w-7 h-7 rounded bg-white text-sm font-black shadow-2xs">+</button>
-          </div>` : ""}
+          </div>
+          <button onclick="toggleEntryCooked(${idx})" title="${e.cooked ? "Retirer le statut Fait" : "Marquer comme fait ✅"}" class="px-1.5 py-1 rounded-lg border text-xs font-bold shrink-0 ${e.cooked ? "bg-emerald-600 text-white border-emerald-600" : "bg-white text-stone-400 border-stone-200 hover:border-emerald-400 hover:text-emerald-600"}">✅</button>` : ""}
         ${mealDef ? `<button onclick="openRecipeFromPlanning(${idx})" title="Ouvrir la fiche recette" class="text-orange-600 hover:bg-orange-50 p-1.5 rounded-lg text-sm shrink-0">📖</button>` : ""}
         ${mealDef ? `<button onclick="editMealFromPlanning(${idx})" title="Modifier le plat" class="text-stone-400 hover:bg-orange-50 hover:text-orange-600 p-1.5 rounded-lg text-xs shrink-0"><i class="fas fa-pen"></i></button>` : ""}
         <button onclick="removeEntryFromSlot(${idx})" title="Retirer ce plat" class="text-red-500 hover:bg-red-50 p-1.5 rounded-lg text-sm shrink-0"><i class="fas fa-trash-alt"></i></button>
@@ -325,7 +343,7 @@ function editMealFromPlanning(idx) {
   if (!activeModalRef) return;
   const e = getEntries(activeModalRef.weekKey, activeModalRef.slotKey)[idx];
   const mealDef = findMealDefForEntry(e);
-  if (!mealDef) { notify("Ajout libre : rien à éditer dans la bibliothèque."); return; }
+  if (!mealDef) { notify("Ajout libre : rien à éditer."); return; }
   closeSlotModal();
   startEdit(mealDef.id);
 }
@@ -385,7 +403,7 @@ function removeEntryFromSlot(idx) {
   if (!arr[idx]) return;
   const [removed] = arr.splice(idx, 1);
   setEntries(activeModalRef.weekKey, activeModalRef.slotKey, arr);
-  resetCookPanel(); // Ferme et vide proprement la liste des ingrédients à déduire
+  resetCookPanel();
   saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateGuestsChipLabel();
   if (typeof proposeDishRemoval === "function") proposeDishRemoval([removed]);
 }
@@ -395,13 +413,12 @@ function clearSlotEntries() {
   const removed = [...getEntries(activeModalRef.weekKey, activeModalRef.slotKey)];
   scheduleUndo = JSON.stringify(weeksData);
   setEntries(activeModalRef.weekKey, activeModalRef.slotKey, []);
-  resetCookPanel(); // Corrige le bug : ne laisse plus la liste d'ingrédients à déduire
+  resetCookPanel();
   saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateGuestsChipLabel();
   notify("🗑 Case vidée.");
   if (typeof proposeDishRemoval === "function") proposeDishRemoval(removed);
 }
 
-// ==================== FILTRES & SUGGESTIONS DANS LA MODALE ====================
 function setModalSort(s) {
   modalSort = s;
   const bA = document.getElementById("msort-alpha");
@@ -420,11 +437,7 @@ function setModalSourceFilter(src) {
   renderModalMeals();
 }
 
-function setModalCourseFilter(c) {
-  modalCourseFilter = c;
-  renderModalCourseBar();
-  renderModalMeals();
-}
+function setModalCourseFilter(c) { modalCourseFilter = c; renderModalCourseBar(); renderModalMeals(); }
 
 function renderModalCourseBar() {
   const bar = document.getElementById("modal-course-bar");
@@ -511,13 +524,9 @@ function addMealToActiveSlot(mealId) {
   meal.lastMade = Date.now();
   const arr = [...getEntries(activeModalRef.weekKey, activeModalRef.slotKey)];
   arr.push({
-    id: meal.id,
-    name: meal.name,
-    type: meal.type || "Divers",
-    app: meal.app || "Classique",
-    source: meal.source || "Perso",
-    guests,
-    uid: Date.now() + "-" + Math.random().toString(36).slice(2)
+    id: meal.id, name: meal.name, type: meal.type || "Divers",
+    app: meal.app || "Classique", source: meal.source || "Perso",
+    guests, cooked: false, uid: Date.now() + "-" + Math.random().toString(36).slice(2)
   });
   setEntries(activeModalRef.weekKey, activeModalRef.slotKey, arr);
   saveMeals(); saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateGuestsChipLabel();
@@ -531,13 +540,8 @@ function addCustomEntryToSlot() {
   const guests = Math.max(1, parseInt(document.getElementById("modal-add-guests")?.value, 10) || defaultGuests);
   const arr = [...getEntries(activeModalRef.weekKey, activeModalRef.slotKey)];
   arr.push({
-    id: Date.now(),
-    name,
-    type: "Divers",
-    app: "Classique",
-    source: "Perso",
-    guests,
-    uid: Date.now() + "-" + Math.random().toString(36).slice(2)
+    id: Date.now(), name, type: "Divers", app: "Classique", source: "Perso",
+    guests, cooked: false, uid: Date.now() + "-" + Math.random().toString(36).slice(2)
   });
   setEntries(activeModalRef.weekKey, activeModalRef.slotKey, arr);
   inp.value = "";
@@ -550,14 +554,8 @@ function markSlotEvent(evKey) {
   if (!ev) return;
   const arr = [...getEntries(activeModalRef.weekKey, activeModalRef.slotKey)];
   arr.push({
-    id: Date.now(),
-    name: ev.label,
-    type: "Événement",
-    app: "Classique",
-    source: "Perso",
-    isEvent: true,
-    guests: defaultGuests,
-    uid: Date.now() + "-" + Math.random().toString(36).slice(2)
+    id: Date.now(), name: ev.label, type: "Événement", app: "Classique", source: "Perso",
+    isEvent: true, guests: defaultGuests, uid: Date.now() + "-" + Math.random().toString(36).slice(2)
   });
   setEntries(activeModalRef.weekKey, activeModalRef.slotKey, arr);
   saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries();
@@ -586,8 +584,7 @@ function suggestMeals(weekKey, slotKey) {
   if (!box) return;
   const [s, dStr] = slotKey.split("-");
   const d = parseInt(dStr, 10);
-  const prevEntries = getEntries(weekKey, `${s}-${(d + 6) % 7}`);
-  const prevType = prevEntries[0]?.type;
+  const prevType = getEntries(weekKey, `${s}-${(d + 6) % 7}`)[0]?.type;
   const planned = collectPlannedVisibleNames();
 
   const scored = meals
@@ -604,7 +601,7 @@ function suggestMeals(weekKey, slotKey) {
   if (!scored.length) { box.innerHTML = ""; return; }
   box.innerHTML = `
     <div class="mb-2">
-      <div class="text-[10px] font-black uppercase text-emerald-700 mb-1">💡 Suggestions pour ce repas (populaires, pas déjà prévus, de saison) :</div>
+      <div class="text-[10px] font-black uppercase text-emerald-700 mb-1">💡 Suggestions pour ce repas :</div>
       <div class="flex flex-wrap gap-1.5">
         ${scored.map(m => `<button type="button" onclick="addMealToActiveSlot('${m.id}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 border border-emerald-300 text-emerald-900 hover:bg-emerald-100">+ ${escH(m.name)} <span class="text-emerald-500">★${m.count || 0}</span></button>`).join("")}
       </div>
@@ -631,7 +628,9 @@ function copyWeek1ToWeek2() {
   scheduleUndo = JSON.stringify(weeksData);
   const wk1 = weekKeyForIndex(0), wk2 = weekKeyForIndex(1);
   if (weeksData[wk1] && Object.keys(weeksData[wk1]).length) {
-    weeksData[wk2] = JSON.parse(JSON.stringify(weeksData[wk1]));
+    const cloned = JSON.parse(JSON.stringify(weeksData[wk1]));
+    Object.values(cloned).flat().forEach(e => { if (e) e.cooked = false; });
+    weeksData[wk2] = cloned;
   } else {
     delete weeksData[wk2];
   }
@@ -682,7 +681,7 @@ function fillRandomly() {
     if (m.course && !["Plat principal", "Viande", "Autre"].includes(m.course)) return false;
     return !isOutOfSeason(m);
   });
-  if (!validMeals.length) { notify("Aucun plat principal avec ingrédients disponible pour le tirage."); return; }
+  if (!validMeals.length) { notify("Aucun plat principal avec ingrédients disponible."); return; }
   scheduleUndo = JSON.stringify(weeksData);
   const typesLast = { midi: null, soir: null };
 
@@ -700,7 +699,7 @@ function fillRandomly() {
         setEntries(wk, sk, [{
           id: pick.id, name: pick.name, type: pick.type || "Divers",
           app: pick.app || "Classique", source: pick.source || "Perso",
-          guests: isUnitMeal(pick) ? 1 : defaultGuests,
+          guests: isUnitMeal(pick) ? 1 : defaultGuests, cooked: false,
           uid: Date.now() + "-" + Math.random().toString(36).slice(2)
         }]);
         pick.lastMade = Date.now();
@@ -710,7 +709,7 @@ function fillRandomly() {
     });
   });
   saveMeals(); saveWeeks(); renderPlanning(); renderMobileDay();
-  notify("🎲 Cases vides remplies intelligemment (sans doublon et de saison).");
+  notify("🎲 Cases vides remplies intelligemment.");
 }
 
 function rerollSlot() {
@@ -720,14 +719,14 @@ function rerollSlot() {
   const prevType = getEntries(weekKey, `${s}-${(parseInt(dStr, 10) + 6) % 7}`)[0]?.type;
   const planned = collectPlannedVisibleNames();
   const pool = meals.filter(m => !EXCLUDED_MEAL_NAMES.includes((m.name || "").toLowerCase()) && (m.ingredients || []).length > 0 && !isOutOfSeason(m) && m.type !== prevType && !planned.has(normalizeTitleKey(m.name)));
-  if (!pool.length) { notify("Aucun autre plat disponible pour relancer."); return; }
+  if (!pool.length) { notify("Aucun autre plat disponible."); return; }
   const pick = pickWeightedMeal(pool);
   const oldEntries = [...getEntries(weekKey, slotKey)];
   scheduleUndo = JSON.stringify(weeksData);
   setEntries(weekKey, slotKey, [{
     id: pick.id, name: pick.name, type: pick.type || "Divers",
     app: pick.app || "Classique", source: pick.source || "Perso",
-    guests: isUnitMeal(pick) ? 1 : defaultGuests,
+    guests: isUnitMeal(pick) ? 1 : defaultGuests, cooked: false,
     uid: Date.now() + "-" + Math.random().toString(36).slice(2)
   }]);
   pick.lastMade = Date.now();
@@ -737,17 +736,22 @@ function rerollSlot() {
   if (typeof proposeDishRemoval === "function") proposeDishRemoval(oldEntries);
 }
 
-// ==================== PLAT RÉALISÉ : DÉDUCTION DU STOCK ====================
+// ==================== PLAT RÉALISÉ : MARQUER ✅ + DÉDUIRE OU NON DU STOCK ====================
 function toggleCookPanel() {
   if (!activeModalRef) return;
   cookPanelOpen = !cookPanelOpen;
   const panel = document.getElementById("modal-cook-panel");
   if (!cookPanelOpen) { resetCookPanel(); return; }
 
-  const entries = getEntries(activeModalRef.weekKey, activeModalRef.slotKey);
+  const entries = getEntries(activeModalRef.weekKey, activeModalRef.slotKey).filter(e => e && !e.isEvent);
+  if (!entries.length) {
+    cookPanelOpen = false;
+    notify("Aucun plat dans cette case.");
+    return;
+  }
+
   cookRows = [];
   entries.forEach(e => {
-    if (!e || e.isEvent) return;
     const mealDef = findMealDefForEntry(e);
     if (!mealDef || !Array.isArray(mealDef.ingredients)) return;
     const ratio = entryRatioFor(e, mealDef);
@@ -762,25 +766,27 @@ function toggleCookPanel() {
   });
 
   panel.classList.remove("hidden");
-  if (!cookRows.length) {
-    panel.innerHTML = '<p class="text-xs text-stone-400 italic">Aucun ingrédient enregistré pour les plats de cette case.</p>';
-    return;
-  }
   panel.innerHTML = `
-    <div class="text-[11px] font-black uppercase text-emerald-700">Quantités réellement utilisées (ajustez si besoin) :</div>
-    <div class="flex gap-2">
-      <button type="button" onclick="cookToggleAll(true)" class="px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">Tout déduire</button>
-      <button type="button" onclick="cookToggleAll(false)" class="px-2 py-0.5 rounded-lg bg-stone-50 border border-stone-200 text-[10px] font-bold text-stone-600">Ne rien déduire</button>
+    <div class="text-[11px] font-black uppercase text-emerald-700">✅ Valider le repas et choisir les ingrédients à déduire du stock :</div>
+    ${cookRows.length ? `
+      <div class="flex gap-2">
+        <button type="button" onclick="cookToggleAll(true)" class="px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">Tout déduire</button>
+        <button type="button" onclick="cookToggleAll(false)" class="px-2 py-0.5 rounded-lg bg-stone-50 border border-stone-200 text-[10px] font-bold text-stone-600">Ne rien déduire</button>
+      </div>
+      <div class="space-y-1.5">
+        ${cookRows.map((r, i) => `
+          <div class="flex items-center gap-2">
+            <input type="checkbox" id="cook-check-${i}" checked class="accent-emerald-600 w-4 h-4 shrink-0">
+            <span class="flex-1 min-w-0 text-xs font-bold text-stone-800 truncate">${escH(r.name)}</span>
+            <input type="number" id="cook-qty-${i}" value="${r.qty}" min="0" step="0.1" class="w-16 px-2 py-1 border border-stone-200 rounded text-xs font-black text-center outline-none focus:border-emerald-500">
+            <span class="text-[10px] text-stone-500 w-14 shrink-0">${escH(r.unit)}</span>
+          </div>`).join("")}
+      </div>` : '<p class="text-xs text-stone-400 italic">Aucun ingrédient enregistré — le plat sera simplement marqué ✅ Fait.</p>'}
+    <div class="pt-1.5 border-t border-stone-100 space-y-1">
+      <label class="flex items-center gap-2 text-xs font-bold text-emerald-800"><input type="checkbox" id="cook-mark-done" checked class="accent-emerald-600 w-4 h-4"> Afficher le symbole ✅ « Fait » dans le planning</label>
+      <label class="flex items-center gap-2 text-xs font-semibold text-stone-500"><input type="checkbox" id="cook-clear-slot" class="accent-red-500 w-4 h-4"> Vider la case (effacer le plat du planning)</label>
     </div>
-    ${cookRows.map((r, i) => `
-      <div class="flex items-center gap-2">
-        <input type="checkbox" id="cook-check-${i}" checked class="accent-emerald-600 w-4 h-4 shrink-0">
-        <span class="flex-1 min-w-0 text-xs font-bold text-stone-800 truncate">${escH(r.name)}</span>
-        <input type="number" id="cook-qty-${i}" value="${r.qty}" min="0" step="0.1" class="w-16 px-2 py-1 border border-stone-200 rounded text-xs font-black text-center outline-none focus:border-emerald-500">
-        <span class="text-[10px] text-stone-500 w-14 shrink-0">${escH(r.unit)}</span>
-      </div>`).join("")}
-    <label class="flex items-center gap-2 text-xs font-bold text-stone-600 pt-1"><input type="checkbox" id="cook-clear-slot" checked class="accent-emerald-600 w-4 h-4"> Vider la case après (repas terminé)</label>
-    <button onclick="applyCookDeduction()" class="w-full bg-emerald-600 text-white py-2 rounded-xl text-xs font-bold hover:bg-emerald-700"><i class="fas fa-check mr-1"></i> Déduire du stock</button>`;
+    <button onclick="applyCookDeduction()" class="w-full bg-emerald-600 text-white py-2 rounded-xl text-xs font-bold hover:bg-emerald-700"><i class="fas fa-check mr-1"></i> Confirmer le plat réalisé</button>`;
 }
 
 function cookToggleAll(on) {
@@ -804,19 +810,34 @@ function applyCookDeduction() {
       if (remain <= 0) return;
       const take = Math.min(s.qty, remain);
       s.qty = Math.round((s.qty - take) * 10) / 10;
+      if (!s.packSize) s.packCount = s.qty;
       remain = Math.round((remain - take) * 10) / 10;
     });
     stock = stock.filter(s => s.qty > 0);
   });
-  saveStock();
-  if (document.getElementById("cook-clear-slot")?.checked && activeModalRef) {
-    setEntries(activeModalRef.weekKey, activeModalRef.slotKey, []);
-    saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries();
+  if (touched) saveStock();
+
+  const shouldClear = document.getElementById("cook-clear-slot")?.checked;
+  const shouldMarkDone = document.getElementById("cook-mark-done")?.checked;
+  if (activeModalRef) {
+    if (shouldClear) {
+      setEntries(activeModalRef.weekKey, activeModalRef.slotKey, []);
+    } else if (shouldMarkDone) {
+      const arr = getEntries(activeModalRef.weekKey, activeModalRef.slotKey);
+      arr.forEach(e => { if (e && !e.isEvent) e.cooked = true; });
+    }
+    saveWeeks();
+    renderPlanning();
+    renderMobileDay();
+    renderModalCurrentEntries();
   }
+
   resetCookPanel();
   if (typeof renderStockAll === "function") renderStockAll();
   if (typeof renderListTotals === "function") renderListTotals();
-  notify(touched ? `🍽 Stock mis à jour (${touched} ingrédient(s) déduit(s)).` : "ℹ️ Aucun ingrédient correspondant en stock (ou unité différente).");
+  notify(touched
+    ? `✅ Plat réalisé ! ${touched} ingrédient(s) déduit(s) du stock.`
+    : "✅ Plat marqué comme réalisé dans le planning (stock inchangé).");
 }
 
 // ==================== VACANCES, ANTI-GASPILLAGE & EXPORT .ICS ====================
@@ -855,9 +876,7 @@ function slotPickerOptions() {
   [0, 1].forEach(wIdx => {
     const wk = weekKeyForIndex(wIdx);
     ["midi", "soir"].forEach(s => {
-      for (let d = 0; d < 7; d++) {
-        opts += `<option value="${wk}|${s}-${d}">S${wIdx + 1} • ${DAYS[d]} ${s}</option>`;
-      }
+      for (let d = 0; d < 7; d++) opts += `<option value="${wk}|${s}-${d}">S${wIdx + 1} • ${DAYS[d]} ${s}</option>`;
     });
   });
   return opts;
@@ -870,7 +889,7 @@ function addRestesToSlot(mealId, refVal) {
   meal.count = (meal.count || 0) + 1;
   meal.lastMade = Date.now();
   const arr = [...getEntries(wk, sk)];
-  arr.push({ id: meal.id, name: meal.name, type: meal.type || "Divers", app: meal.app || "Classique", source: meal.source || "Perso", guests: isUnitMeal(meal) ? 1 : defaultGuests });
+  arr.push({ id: meal.id, name: meal.name, type: meal.type || "Divers", app: meal.app || "Classique", source: meal.source || "Perso", guests: isUnitMeal(meal) ? 1 : defaultGuests, cooked: false });
   setEntries(wk, sk, arr);
   saveMeals(); saveWeeks(); renderPlanning(); renderMobileDay(); renderRestesPanel();
   notify(`♻️ « ${meal.name} » ajouté au planning.`);
@@ -880,11 +899,11 @@ function renderRestesPanel() {
   const el = document.getElementById("restes-panel");
   if (!el || el.classList.contains("hidden")) return;
   if (!stock.length) {
-    el.innerHTML = '<p class="text-xs text-stone-500 italic">Le stock est vide : ajoutez vos produits pour obtenir des idées anti-gaspillage.</p>';
+    el.innerHTML = '<p class="text-xs text-stone-500 italic">Le stock est vide.</p>';
     return;
   }
   const sugg = computeRestesSuggestions();
-  if (!sugg.length) { el.innerHTML = '<p class="text-xs text-stone-500 italic">Aucun plat de la bibliothèque ne correspond au stock actuel.</p>'; return; }
+  if (!sugg.length) { el.innerHTML = '<p class="text-xs text-stone-500 italic">Aucun plat ne correspond au stock actuel.</p>'; return; }
   const opts = slotPickerOptions();
   el.innerHTML = `
     <div class="flex items-center justify-between">
