@@ -23,7 +23,7 @@ function toggleConfigBox(id, btn) {
 }
 
 function updateDefaultGuests() {
-  defaultGuests = Math.max(1, parseInt(document.getElementById("default-guests").value) || 5);
+  defaultGuests = Math.max(1, parseInt(document.getElementById("default-guests")?.value, 10) || 5);
   safeStorage.setItem("g1_defaultGuests", String(defaultGuests));
   syncToCloud();
 }
@@ -68,16 +68,29 @@ function renderAll() {
 }
 
 function init() {
-  document.getElementById("start-date").value = startDate;
-  document.getElementById("default-guests").value = defaultGuests;
+  const sd = document.getElementById("start-date");
+  if (sd) sd.value = startDate;
+  const dg = document.getElementById("default-guests");
+  if (dg) dg.value = defaultGuests;
+
+  // Corrige les anciennes clés stock trop larges (ex: Purée de tomates ≠ Tomates) et assure les champs conditionnements
+  const fixedStock = fixStockNormKeys();
+  stock.forEach(ensurePackFields);
+
   const gi = document.getElementById("gemini-key-input");
   if (gi) gi.value = getGeminiKey();
   updateAiStatus();
+
   resetIngredientEditor();
   populateStoreSelects();
   renderAll();
   snapshotDaily();
   initFirebaseFromStorage();
+
+  if (fixedStock) {
+    lastLocalWrite = Date.now();
+    syncToCloud();
+  }
 }
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
