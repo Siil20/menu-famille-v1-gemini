@@ -1,7 +1,8 @@
 let stockLocFilter = "all";
 let stockSearch = "";
-let stockSort = safeStorage.getItem("g1_stockSort") || "alpha"; // "alpha" | "exp" | "loc"
-let openStockGroups = safeJsonParse("g1_openStockGroups", {});
+let stockSort = safeStorage.getItem("g1_stockSort") || "alpha";
+let openStockGroups = {}; // Replié par défaut : on clique sur un produit pour afficher le détail
+let stockMiniExpanded = false;
 let stockAddRowOpen = false;
 let stockPasteRowOpen = false;
 let stockPhotoPanelOpen = false;
@@ -82,7 +83,7 @@ function stockExpBadge(s) {
   return `<span class="text-[10px] text-stone-400 whitespace-nowrap">reste ${d} j</span>`;
 }
 
-// ==================== CONDITIONNEMENTS (DOUBLE NIVEAU V6/V7) ====================
+// ==================== CONDITIONNEMENTS ====================
 function ensurePackFields(s) {
   if (!s || s.packCount !== undefined) return;
   if (BASE_UNITS.includes(s.unit)) {
@@ -116,8 +117,7 @@ function recomputeStockItemPack(s) {
 
 function stockVariantLabel(s) {
   ensurePackFields(s);
-  const parts = [];
-  parts.push((s.packWord || s.unit || "").replace(/\(s\)$/, ""));
+  const parts = [(s.packWord || s.unit || "").replace(/\(s\)$/, "")];
   if (s.subCount && s.subCount > 1) parts.push(`${Math.round(s.subCount * 10) / 10} ${(s.subWord || "pièce(s)").replace(/\(s\)$/, "")}s`);
   if (s.packSize) {
     const sz = s.packSizeUnit === "g" && s.packSize >= 1000 ? `${Math.round(s.packSize / 100) / 10} kg` : `${s.packSize} ${s.packSizeUnit || s.unit}`;
@@ -199,6 +199,7 @@ function updateStockGroupName(oldNormKey, value) {
   const name = v.charAt(0).toUpperCase() + v.slice(1);
   const nk = normalizeIngredientKey(v);
   stock.forEach(s => { if (s.normKey === oldNormKey) { s.name = name; s.normKey = nk; } });
+  if (openStockGroups[oldNormKey]) { openStockGroups[nk] = true; delete openStockGroups[oldNormKey]; }
   saveStock();
   renderStockMini();
   renderStockItemsOnly();
@@ -217,7 +218,6 @@ function clearStock() {
   renderStockAll();
 }
 
-// ==================== AJOUT MANUEL / IMPORT LISTE / TRI AUTO ====================
 function toggleStockSubPanel(which) {
   if (which === "add") stockAddRowOpen = !stockAddRowOpen;
   if (which === "paste") stockPasteRowOpen = !stockPasteRowOpen;
@@ -255,6 +255,7 @@ function addStockManualPage() {
       note ? { note } : {}
     ));
   }
+  openStockGroups[normKey] = true;
   saveStock();
   if (nameEl) nameEl.value = "";
   const expEl = document.getElementById("stock-page-add-exp");
@@ -268,7 +269,7 @@ function addStockManualPage() {
 function importStockPaste(replace) {
   const ta = document.getElementById("stock-page-paste-textarea");
   const raw = (ta?.value || "").trim();
-  if (!raw) { notify("Collez d'abord une liste (une ligne par produit)."); return; }
+  if (!raw) { notify("Collez d'abord une liste."); return; }
   if (replace) stock = [];
   let count = 0;
   raw.split("\n").map(l => l.replace(/^[-*•☐☑✓\d.)\s]+/, "").trim()).filter(Boolean).forEach(line => {
@@ -297,14 +298,14 @@ function importStockPaste(replace) {
 function autoSortStock() {
   const candidates = stock.filter(s => !s.locManual);
   if (!candidates.length) { notify("Rien à trier : tous les emplacements ont été choisis manuellement."); return; }
-  if (!confirm(`Recalculer l'emplacement des ${candidates.length} produits importés ?\nVos choix manuels ne bougent pas.`)) return;
+  if (!confirm(`Recalculer l'emplacement des ${candidates.length} produits importés ?`)) return;
   candidates.forEach(s => { s.loc = guessLocation(s.name); });
   saveStock();
   renderStockAll();
   notify("🪄 Produits importés retriés.");
 }
 
-// ==================== GESTION DES LIEUX DE STOCKAGE (POPUP) ====================
+// ==================== LIEUX DE STOCKAGE ====================
 function openLocModal() { document.getElementById("loc-modal")?.classList.remove("hidden"); renderLocModal(); }
 function closeLocModal() { document.getElementById("loc-modal")?.classList.add("hidden"); }
 
@@ -367,12 +368,23 @@ function addLocFromModal() {
   notify(`📍 Lieu « ${label} » ajouté.`);
 }
 
-// ==================== FILTRES, TRI & RENDU DESIGN V6/V7 ====================
-function stockGroupIsOpen(normKey) { return openStockGroups[normKey] !== false; }
+// ==================== REPLIAGE PAR DÉFAUT & DÉPLIAGE DANS COURSES ====================
+function stockGroupIsOpen(normKey) { return openStockGroups[normKey] === true; }
 function toggleStockGroupOpen(normKey) {
   openStockGroups[normKey] = !stockGroupIsOpen(normKey);
-  safeStorage.setItem("g1_openStockGroups", JSON.stringify(openStockGroups));
   renderStockItemsOnly();
+}
+function toggleAllStockGroups(expand) {
+  openStockGroups = {};
+  if (expand) {
+    stock.forEach(s => { openStockGroups[s.normKey || normalizeIngredientKey(s.name)] = true; });
+  }
+  renderStockItemsOnly();
+}
+
+function toggleStockMiniExpanded() {
+  stockMiniExpanded = !stockMiniExpanded;
+  renderStockMini();
 }
 
 function setStockLocFilter(v) { stockLocFilter = v; renderStockPage(); }
@@ -398,15 +410,21 @@ function renderStockMini() {
     return;
   }
   const sorted = stock.slice().sort((a, b) => (daysUntil(a.exp) ?? 99999) - (daysUntil(b.exp) ?? 99999) || (a.name || "").localeCompare(b.name || "", "fr"));
+  const visible = stockMiniExpanded ? sorted : sorted.slice(0, 18);
+  const remaining = sorted.length - visible.length;
+
   el.innerHTML = `
     <div class="flex items-center justify-between mb-1.5">
       <span class="text-[11px] font-black uppercase text-cyan-700">🧊 Mon stock (${stock.length}) — déjà à la maison</span>
-      <button onclick="switchTab('stock')" class="text-[11px] font-bold text-cyan-700 hover:underline whitespace-nowrap">Gérer →</button>
+      <div class="flex items-center gap-2">
+        ${sorted.length > 18 ? `<button type="button" onclick="toggleStockMiniExpanded()" class="text-[11px] font-bold text-cyan-700 bg-cyan-50 border border-cyan-200 px-2 py-0.5 rounded-lg hover:bg-cyan-100">${stockMiniExpanded ? "Réduire ▴" : `Tout voir (${sorted.length}) ▾`}</button>` : ""}
+        <button onclick="switchTab('stock')" class="text-[11px] font-bold text-cyan-700 hover:underline whitespace-nowrap">Gérer →</button>
+      </div>
     </div>
-    <div class="flex flex-wrap gap-1">${sorted.slice(0, 18).map(s => {
+    <div class="flex flex-wrap gap-1">${visible.map(s => {
       const st = expiryState(s);
       return `<span class="inline-flex items-center gap-1 bg-white border ${st === "expired" ? "border-red-300 bg-red-50" : st === "soon" ? "border-amber-300 bg-amber-50" : "border-cyan-200"} rounded-full px-2 py-0.5 text-[11px] font-bold text-stone-700">${st === "expired" ? "⚠️" : st === "soon" ? "⏳" : ""}${escH(s.name)} <span class="text-cyan-700">${fmtStockQty(s)}</span></span>`;
-    }).join("")}${sorted.length > 18 ? `<span class="text-[10px] text-stone-400 self-center">+${sorted.length - 18}…</span>` : ""}</div>`;
+    }).join("")}${remaining > 0 ? `<button type="button" onclick="toggleStockMiniExpanded()" class="inline-flex items-center bg-cyan-600 text-white rounded-full px-2.5 py-0.5 text-[11px] font-black hover:bg-cyan-700">+${remaining} autres ▾</button>` : (sorted.length > 18 ? `<button type="button" onclick="toggleStockMiniExpanded()" class="inline-flex items-center bg-stone-200 text-stone-700 rounded-full px-2.5 py-0.5 text-[11px] font-black hover:bg-stone-300">Réduire ▴</button>` : "")}</div>`;
 }
 
 function buildStockGroupsHtml() {
@@ -415,7 +433,7 @@ function buildStockGroupsHtml() {
   if (stockSearch) list = list.filter(s => (s.name || "").toLowerCase().includes(stockSearch) || (s.note || "").toLowerCase().includes(stockSearch));
 
   if (!list.length) {
-    return `<p class="text-xs text-stone-400 italic text-center py-6">Aucun produit ${stockLocFilter !== "all" || stockSearch ? "pour ce filtre" : "en stock"} — ajoutez-en ou importez une liste ci-dessus.</p>`;
+    return `<p class="text-xs text-stone-400 italic text-center py-6">Aucun produit ${stockLocFilter !== "all" || stockSearch ? "pour ce filtre" : "en stock"}.</p>`;
   }
 
   const groups = [];
@@ -427,7 +445,6 @@ function buildStockGroupsHtml() {
     byKey[k].entries.push(s);
   });
 
-  // Tri demandé : A-Z (défaut), DLC urgente, ou Par lieu
   const minDays = g => Math.min(...g.entries.map(e => daysUntil(e.exp) ?? 99999));
   const locOrder = g => {
     const idx = stockLocations.findIndex(l => l.id === (g.entries[0]?.loc || "frigo"));
@@ -439,7 +456,7 @@ function buildStockGroupsHtml() {
     return a.name.localeCompare(b.name, "fr");
   });
 
-  return `<div class="space-y-2.5">${groups.map(g => {
+  return `<div class="space-y-2">${groups.map(g => {
     const fams = {};
     g.entries.forEach(v => { const f = stockBaseLabel(v.unit); fams[f] = (fams[f] || 0) + baseOf(v.qty, v.unit).qty; });
     const totalTxt = Object.keys(fams).map(f =>
@@ -448,25 +465,27 @@ function buildStockGroupsHtml() {
           : `${Math.round(fams[f] * 10) / 10} ${f}`
     ).join(" + ");
     const gOpen = stockGroupIsOpen(g.normKey);
+    const locsBadges = [...new Set(g.entries.map(e => locInfo(e.loc || "frigo")))].map(l => `<span class="text-[10px] text-stone-500 font-semibold">${l.icon} ${escH(l.label)}</span>`).join(" ");
 
     return `<div class="rounded-xl border border-cyan-200 overflow-hidden">
-      <div onclick="toggleStockGroupOpen('${escA(g.normKey)}')" class="flex flex-wrap items-center gap-2 px-2.5 py-1.5 bg-cyan-50/70 border-b border-cyan-100 cursor-pointer select-none" title="Cliquer pour replier/déplier">
+      <div onclick="toggleStockGroupOpen('${escA(g.normKey)}')" class="flex flex-wrap items-center gap-2 px-2.5 py-1.5 bg-cyan-50/70 ${gOpen ? "border-b border-cyan-100" : ""} cursor-pointer select-none hover:bg-cyan-50" title="Cliquer pour déplier/replier le détail">
         <span class="text-[10px] font-black text-cyan-700 shrink-0">${g.entries.length} ×</span>
-        <input type="text" value="${escH(g.name)}" onclick="event.stopPropagation()" onchange="event.stopPropagation(); updateStockGroupName('${escA(g.normKey)}', this.value)" class="flex-1 min-w-[110px] px-2 py-1 border border-transparent hover:border-stone-200 focus:border-cyan-500 rounded-lg text-xs font-black text-stone-800 outline-none bg-transparent">
+        <input type="text" value="${escH(g.name)}" onclick="event.stopPropagation()" onchange="event.stopPropagation(); updateStockGroupName('${escA(g.normKey)}', this.value)" class="flex-1 min-w-[110px] px-2 py-0.5 border border-transparent hover:border-stone-200 focus:border-cyan-500 rounded-lg text-xs font-black text-stone-800 outline-none bg-transparent">
+        ${!gOpen ? `<span class="hidden sm:inline-flex items-center gap-1.5">${locsBadges}</span>` : ""}
         <span class="text-xs font-black text-cyan-700 whitespace-nowrap">Σ ${escH(totalTxt)}</span>
         <span class="text-sm text-cyan-600 shrink-0">${gOpen ? "▴" : "▾"}</span>
       </div>
       ${gOpen ? g.entries.map(s => {
         const st = expiryState(s);
         return `<div class="flex flex-wrap items-center gap-2 p-2 border-t ${st === "expired" ? "bg-red-50" : st === "soon" ? "bg-amber-50" : "bg-white"} first:border-t-0">
-          <input type="number" step="0.1" min="0" value="${s.packCount}" onchange="updateStockPack('${s.id}', 'count', this.value)" title="Nombre de conditionnements" class="w-14 px-1.5 py-1.5 border border-stone-200 rounded-lg text-xs font-black text-cyan-700 text-center outline-none">
+          <input type="number" step="0.1" min="0" value="${s.packCount}" onchange="updateStockPack('${s.id}', 'count', this.value)" class="w-14 px-1.5 py-1.5 border border-stone-200 rounded-lg text-xs font-black text-cyan-700 text-center outline-none">
           <select onchange="updateStockPack('${s.id}', 'word', this.value)" class="px-1.5 py-1.5 border border-stone-200 rounded-lg text-[11px] bg-white w-24">${PACK_WORDS.map(w => `<option value="${escH(w)}" ${s.packWord === w ? "selected" : ""}>${escH(w)}</option>`).join("")}</select>
           <span class="text-[11px] font-bold text-stone-400">×</span>
           ${s.subCount ? `
             <input type="number" step="0.1" min="0" value="${s.subCount}" onchange="updateStockPack('${s.id}', 'subCount', this.value)" class="w-14 px-1.5 py-1.5 border border-stone-200 rounded-lg text-xs font-black text-cyan-700 text-center outline-none">
             <select onchange="updateStockPack('${s.id}', 'subWord', this.value)" class="px-1.5 py-1.5 border border-stone-200 rounded-lg text-[11px] bg-white w-28">${SUB_WORDS.map(w => `<option value="${escH(w)}" ${s.subWord === w ? "selected" : ""}>${escH(w)}</option>`).join("")}</select>
-            <span class="text-[11px] font-bold text-stone-400">×</span>` : `<button type="button" onclick="toggleStockSub('${s.id}', true)" title="Ajouter un sous-niveau (ex : 1 pack × 6 bouteilles × 1 L)" class="text-[10px] font-bold px-1.5 py-1 rounded-lg bg-stone-100 text-stone-500 hover:bg-cyan-100 hover:text-cyan-700">+ détail</button>`}
-          <input type="number" step="0.1" min="0" value="${s.packSize !== undefined && s.packSize !== null ? s.packSize : ""}" onchange="updateStockPack('${s.id}', 'size', this.value)" placeholder="—" title="Taille d'un conditionnement" class="w-16 px-1.5 py-1.5 border border-stone-200 rounded-lg text-xs font-bold text-stone-700 text-center outline-none">
+            <span class="text-[11px] font-bold text-stone-400">×</span>` : `<button type="button" onclick="toggleStockSub('${s.id}', true)" class="text-[10px] font-bold px-1.5 py-1 rounded-lg bg-stone-100 text-stone-500 hover:bg-cyan-100 hover:text-cyan-700">+ détail</button>`}
+          <input type="number" step="0.1" min="0" value="${s.packSize !== undefined && s.packSize !== null ? s.packSize : ""}" onchange="updateStockPack('${s.id}', 'size', this.value)" placeholder="—" class="w-16 px-1.5 py-1.5 border border-stone-200 rounded-lg text-xs font-bold text-stone-700 text-center outline-none">
           <select onchange="updateStockPack('${s.id}', 'sizeUnit', this.value)" class="px-1 py-1.5 border border-stone-200 rounded-lg text-[11px] bg-white w-16">${["g", "kg", "ml", "cl", "L"].map(u => `<option value="${u}" ${(s.packSizeUnit || "") === u ? "selected" : ""}>${u}</option>`).join("")}</select>
           ${s.subCount ? `<button type="button" onclick="toggleStockSub('${s.id}', false)" class="text-[10px] font-bold px-1.5 py-1 rounded-lg bg-stone-100 text-stone-400 hover:bg-red-50 hover:text-red-500">− détail</button>` : ""}
           <span class="text-[10px] font-black text-cyan-700 whitespace-nowrap">${fmtStockQty(s)}</span>
@@ -541,7 +560,7 @@ function renderStockPage() {
       </div>
 
       <div id="stock-photo-panel" class="${stockPhotoPanelOpen ? "" : "hidden"} bg-fuchsia-50/60 border border-fuchsia-200 rounded-xl p-2.5 space-y-2">
-        <p class="text-[10px] text-stone-500">Prenez une photo (frigo, placard, ticket) ou choisissez une capture/PDF. L'IA détecte les produits et DLC ; vous vérifiez tout avant d'appliquer.</p>
+        <p class="text-[10px] text-stone-500">Prenez une photo (frigo, placard, ticket) ou choisissez une capture/PDF.</p>
         <div class="flex flex-wrap gap-2 items-center">
           <label class="bg-fuchsia-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer hover:bg-fuchsia-700">📷 Appareil photo<input type="file" accept="image/*" capture="environment" onchange="handlePhotoSelect(event)" class="hidden"></label>
           <label class="bg-white border border-fuchsia-300 text-fuchsia-700 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer hover:bg-fuchsia-50">🖼️ Capture / galerie / PDF<input type="file" accept="image/*,.pdf,application/pdf" onchange="handlePhotoSelect(event)" class="hidden"></label>
@@ -557,11 +576,13 @@ function renderStockPage() {
           <input type="text" placeholder="🔍 Rechercher..." value="${escH(stockSearch)}" oninput="setStockSearch(this.value)" class="px-2.5 py-1 border border-stone-200 rounded-lg text-xs outline-none focus:border-cyan-500 w-40">
           ${locChips}
         </div>
-        <div class="flex items-center gap-1">
+        <div class="flex flex-wrap items-center gap-1">
           <span class="text-[10px] font-black uppercase text-stone-400 mr-0.5">Tri :</span>
           ${sortBtn("alpha", "A-Z")}
           ${sortBtn("exp", "⏳ DLC")}
           ${sortBtn("loc", "📍 Lieu")}
+          <button onclick="toggleAllStockGroups(true)" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-stone-100 text-stone-600 hover:bg-stone-200 ml-1">Déplier tout</button>
+          <button onclick="toggleAllStockGroups(false)" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-stone-100 text-stone-600 hover:bg-stone-200">Replier tout</button>
         </div>
       </div>
     </div>
