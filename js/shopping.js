@@ -504,7 +504,7 @@ function renderListTotals() {
     }
   });
   el.innerHTML = `<div class="flex flex-wrap items-center gap-2 text-xs font-bold">
-    ${stores.map(s => `<span class="bg-stone-100 border border-stone-200 px-2.5 py-1 rounded-lg">${storeStyle(s).emoji} ${escH(s)} :${(byStore[s] || 0).toFixed(2)} €</span>`).join("")}
+    ${stores.map(s => `<span class="bg-stone-100 border border-stone-200 px-2.5 py-1 rounded-lg">${storeStyle(s).emoji} ${escH(s)} : ${(byStore[s] || 0).toFixed(2)} €</span>`).join("")}
     <span class="bg-emerald-100 border border-emerald-300 text-emerald-900 px-2.5 py-1 rounded-lg">🧾 Total : ${total.toFixed(2)} €</span>
   </div>`;
 }
@@ -524,3 +524,301 @@ function shareWhatsApp() {
 function populateStoreSelects() {
   ["quick-item-store", "rec-store"].forEach(id => {
     const sel = document.getElementById(id);
+    if (sel) sel.innerHTML = stores.map(s => `<option value="${escH(s)}">${storeStyle(s).emoji} ${escH(s)}</option>`).join("");
+  });
+  populateQuickAisles();
+  populateRecAisles();
+}
+
+function populateQuickAisles() {
+  const sel = document.getElementById("quick-item-aisle");
+  if (!sel) return;
+  const all = [...new Set(stores.flatMap(s => aislesConfig[s] || []))];
+  sel.innerHTML = all.map(a => `<option value="${escH(a)}">${escH(a)}</option>`).join("");
+}
+
+function populateRecAisles(selectedAisle = null) {
+  const store = document.getElementById("rec-store")?.value || stores[0];
+  const sel = document.getElementById("rec-aisle");
+  if (!sel) return;
+  sel.innerHTML = (aislesConfig[store] || []).map(a => `<option value="${escH(a)}" ${a === selectedAisle ? "selected" : ""}>${escH(a)}</option>`).join("");
+}
+
+function autoSelectRecAisle() {
+  const name = (document.getElementById("rec-name")?.value || "").trim();
+  if (!name) return;
+  const pref = guessStoreAndAisle(name);
+  const storeEl = document.getElementById("rec-store");
+  if (storeEl && stores.includes(pref.store)) storeEl.value = pref.store;
+  populateRecAisles(pref.aisle);
+}
+
+function createRecurringGroup() {
+  const inp = document.getElementById("new-rec-group-name");
+  const name = inp.value.trim();
+  if (!name) return;
+  recurringGroups.push({ id: Date.now(), name, items: [] });
+  inp.value = "";
+  saveRecurring(); renderRecurringAndHistory();
+}
+
+function deleteRecurringGroup(gid) {
+  if (!confirm("Supprimer cette liste récurrente ?")) return;
+  recurringGroups = recurringGroups.filter(g => g.id !== gid);
+  saveRecurring(); renderRecurringAndHistory();
+}
+
+function addRecurringItem() {
+  const gid = parseFloat(document.getElementById("rec-target-group").value);
+  const grp = recurringGroups.find(g => g.id === gid) || recurringGroups[0];
+  if (!grp) { notify("Créez d'abord une liste récurrente."); return; }
+  const name = document.getElementById("rec-name").value.trim();
+  if (!name) return;
+  const qty = parseFloat(document.getElementById("rec-qty").value) || 1;
+  const unit = document.getElementById("rec-unit").value;
+  const store = document.getElementById("rec-store").value || stores[0];
+  const aisle = document.getElementById("rec-aisle").value || (aislesConfig[store] || [])[0];
+  productPrefs[normalizeIngredientKey(name)] = { store, aisle };
+  saveProductPrefs();
+  grp.items.push({ id: Date.now() + Math.random(), name, qty, unit, store, aisle, auto: false });
+  document.getElementById("rec-name").value = "";
+  saveRecurring(); renderRecurringAndHistory();
+}
+
+function updateRecurringItemLocation(gid, itemId, newStore, newAisle) {
+  const grp = recurringGroups.find(g => g.id === gid);
+  const it = grp?.items.find(x => x.id === itemId);
+  if (!it) return;
+  it.store = newStore;
+  it.aisle = (aislesConfig[newStore] || []).includes(newAisle) ? newAisle : (aislesConfig[newStore] || ["Autres"])[0];
+  productPrefs[normalizeIngredientKey(it.name)] = { store: it.store, aisle: it.aisle };
+  saveProductPrefs(); saveRecurring(); renderRecurringAndHistory();
+}
+
+function toggleRecurringAuto(gid, itemId) {
+  const it = recurringGroups.find(g => g.id === gid)?.items.find(x => x.id === itemId);
+  if (it) it.auto = !it.auto;
+  saveRecurring(); renderRecurringAndHistory();
+}
+
+function deleteRecurring(gid, itemId) {
+  const grp = recurringGroups.find(g => g.id === gid);
+  if (grp) grp.items = grp.items.filter(x => x.id !== itemId);
+  saveRecurring(); renderRecurringAndHistory();
+}
+
+function injectRecurringGroup(gid) {
+  const grp = recurringGroups.find(g => g.id === gid);
+  if (!grp || !grp.items.length) return;
+  const agg = {};
+  shoppingList.forEach(it => mergeOrAddShoppingItem(agg, it.name, it.qty, it.unit, (it.sources || [])[0] || "", { store: it.store, aisle: it.aisle }));
+  grp.items.forEach(r => mergeOrAddShoppingItem(agg, r.name, r.qty, r.unit, `Récurrent (${grp.name})`, { store: r.store, aisle: r.aisle }));
+  shoppingList = finalizeQuantities(Object.values(agg));
+  saveShoppingList(); switchTab("shopping");
+}
+
+function injectAllRecurring() {
+  const agg = {};
+  shoppingList.forEach(it => mergeOrAddShoppingItem(agg, it.name, it.qty, it.unit, (it.sources || [])[0] || "", { store: it.store, aisle: it.aisle }));
+  recurringGroups.forEach(grp => (grp.items || []).forEach(r => mergeOrAddShoppingItem(agg, r.name, r.qty, r.unit, `Récurrent (${grp.name})`, { store: r.store, aisle: r.aisle })));
+  shoppingList = finalizeQuantities(Object.values(agg));
+  saveShoppingList(); switchTab("shopping");
+}
+
+function saveCurrentListToHistory() {
+  if (!shoppingList.length) return;
+  const totalCost = shoppingList.reduce((sum, it) => sum + (priceOf(it) || 0), 0);
+  const label = `Courses du ${new Date().toLocaleDateString("fr-FR")} (${shoppingList.length} art.)`;
+  shoppingHistory.unshift({ id: Date.now(), label, items: JSON.parse(JSON.stringify(shoppingList)), totalCost: Math.round(totalCost * 100) / 100 });
+  shoppingHistory = shoppingHistory.slice(0, 15);
+  saveHistory(); renderRecurringAndHistory();
+}
+
+function restoreHistoryList(id) {
+  const h = shoppingHistory.find(x => x.id === id);
+  if (!h) return;
+  shoppingList = JSON.parse(JSON.stringify(h.items));
+  saveShoppingList(); switchTab("shopping");
+}
+
+function deleteHistoryList(id) {
+  shoppingHistory = shoppingHistory.filter(x => x.id !== id);
+  saveHistory(); renderRecurringAndHistory();
+}
+
+function clearAllHistory() {
+  if (!confirm("Effacer tout l'historique ?")) return;
+  shoppingHistory = [];
+  saveHistory(); renderRecurringAndHistory();
+}
+
+function renderRecurringAndHistory() {
+  const selGroup = document.getElementById("rec-target-group");
+  if (selGroup) selGroup.innerHTML = recurringGroups.map(g => `<option value="${g.id}">${escH(g.name)}</option>`).join("");
+
+  const container = document.getElementById("recurring-groups-container");
+  if (container) {
+    container.innerHTML = recurringGroups.length ? recurringGroups.map(grp => `
+      <div class="rounded-2xl border border-stone-200 bg-stone-50/70 p-3.5 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-2">
+          <span class="font-extrabold text-sm">📁 ${escH(grp.name)} (${(grp.items || []).length})</span>
+          <div class="flex gap-1.5">
+            <button onclick="injectRecurringGroup(${grp.id})" class="px-3 py-1 rounded-xl text-xs font-bold bg-emerald-600 text-white">+ Injecter</button>
+            <button onclick="deleteRecurringGroup(${grp.id})" class="px-2 py-1 rounded-xl text-xs font-bold bg-red-50 text-red-600 border border-red-200"><i class="fas fa-trash-alt"></i></button>
+          </div>
+        </div>
+        <div class="space-y-1.5">
+          ${(grp.items || []).map(r => `
+            <div class="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl border border-stone-200 bg-white">
+              <div class="min-w-0 flex-1">
+                <div class="text-xs font-extrabold">${escH(r.name)} <span class="text-orange-600">(${r.qty} ${escH(r.unit)})</span></div>
+                <div class="flex flex-wrap gap-1 mt-1">
+                  <select onchange="updateRecurringItemLocation(${grp.id}, ${r.id}, this.value, '${escA(r.aisle)}')" class="text-[10px] font-bold bg-stone-50 border border-stone-200 rounded px-1 py-0.5">
+                    ${stores.map(s => `<option value="${escH(s)}" ${s === r.store ? "selected" : ""}>${escH(s)}</option>`).join("")}
+                  </select>
+                  <select onchange="updateRecurringItemLocation(${grp.id}, ${r.id}, '${escA(r.store)}', this.value)" class="text-[10px] bg-stone-50 border border-stone-200 rounded px-1 py-0.5 max-w-[160px]">
+                    ${(aislesConfig[r.store] || []).map(a => `<option value="${escH(a)}" ${a === r.aisle ? "selected" : ""}>${escH(a)}</option>`).join("")}
+                  </select>
+                </div>
+              </div>
+              <div class="flex items-center gap-1">
+                <button onclick="toggleRecurringAuto(${grp.id}, ${r.id})" class="px-2 py-1 rounded-lg text-[10px] font-bold ${r.auto ? "bg-emerald-100 text-emerald-800" : "bg-stone-200 text-stone-600"}">${r.auto ? "Auto" : "Manuel"}</button>
+                <button onclick="deleteRecurring(${grp.id}, ${r.id})" class="text-stone-400 hover:text-red-500 px-1 text-xs">✕</button>
+              </div>
+            </div>`).join("")}
+        </div>
+      </div>`).join("") : '<p class="text-xs text-stone-400 italic">Aucune liste récurrente pour le moment.</p>';
+  }
+
+  const hList = document.getElementById("history-list");
+  if (hList) {
+    hList.innerHTML = shoppingHistory.length ? shoppingHistory.map(h => `
+      <div class="flex items-center justify-between gap-2 p-3 rounded-xl border border-stone-200 bg-stone-50">
+        <div class="text-xs font-bold truncate">${escH(h.label)}</div>
+        <div class="flex gap-1.5 shrink-0">
+          <button onclick="restoreHistoryList(${h.id})" class="px-2.5 py-1 bg-stone-800 text-white rounded-lg text-xs font-bold">Charger</button>
+          <button onclick="deleteHistoryList(${h.id})" class="px-2 py-1 bg-red-50 text-red-600 border border-red-200 rounded-lg text-xs font-bold"><i class="fas fa-trash-alt"></i></button>
+        </div>
+      </div>`).join("") : '<p class="text-xs text-stone-400 italic">Aucune liste mémorisée.</p>';
+  }
+
+  const sc = document.getElementById("snapshot-count");
+  if (sc) sc.textContent = snapshotCount();
+}
+
+// ---- GESTION DES ENSEIGNES & RAYONS ----
+function addStore() {
+  const inp = document.getElementById("new-store-name");
+  const name = (inp?.value || "").trim();
+  if (!name || stores.some(s => s.toLowerCase() === name.toLowerCase())) return;
+  stores.push(name);
+  aislesConfig[name] = [...DEFAULT_AISLES_LIDL];
+  inp.value = "";
+  saveStores(); saveAislesConfig();
+  populateStoreSelects(); renderAislesSettings(); renderShoppingList(); renderRecurringAndHistory();
+}
+
+function removeStore(name) {
+  if (stores.length <= 1 || !confirm(`Supprimer l'enseigne « ${name} » ?`)) return;
+  const fallback = stores.find(s => s !== name);
+  shoppingList.forEach(it => { if (it.store === name) it.store = fallback; });
+  stores = stores.filter(s => s !== name);
+  delete aislesConfig[name];
+  saveShoppingList(); saveStores(); saveAislesConfig();
+  populateStoreSelects(); renderAislesSettings(); renderShoppingList(); renderRecurringAndHistory();
+}
+
+function renderAislesSettings() {
+  const container = document.getElementById("stores-settings");
+  if (!container) return;
+  container.innerHTML = stores.map(store => {
+    const st = storeStyle(store);
+    const aisles = aislesConfig[store] || [];
+    return `
+      <div class="bg-white p-4 rounded-2xl border border-stone-200 shadow-xs space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-extrabold flex items-center"><span class="w-3 h-3 rounded-full ${st.dot} mr-2"></span>${escH(store)}</h3>
+          <button onclick="removeStore('${escA(store)}')" class="text-[11px] font-bold text-red-500 hover:underline">Supprimer</button>
+        </div>
+        <div class="flex gap-1.5">
+          <input type="text" id="new-aisle-${escH(store.toLowerCase())}" placeholder="Nouveau rayon..." class="flex-1 px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs">
+          <button onclick="addAisle('${escA(store)}')" class="bg-stone-800 text-white px-3 py-1.5 rounded-lg text-xs font-bold">+</button>
+        </div>
+        <div class="space-y-1">
+          ${aisles.map((a, idx) => `
+            <div class="flex items-center justify-between bg-stone-50 px-2.5 py-1 rounded-lg border border-stone-200 text-xs">
+              <span class="font-bold truncate">${idx + 1}. ${escH(a)}</span>
+              <div class="flex gap-1 shrink-0">
+                <button onclick="moveAisle('${escA(store)}', ${idx}, -1)" class="px-1 bg-white border border-stone-200 rounded">↑</button>
+                <button onclick="moveAisle('${escA(store)}', ${idx}, 1)" class="px-1 bg-white border border-stone-200 rounded">↓</button>
+                <button onclick="deleteAisle('${escA(store)}', ${idx})" class="px-1 bg-red-50 text-red-600 rounded">✕</button>
+              </div>
+            </div>`).join("")}
+        </div>
+      </div>`;
+  }).join("");
+}
+
+function addAisle(store) {
+  const inp = document.getElementById(`new-aisle-${store.toLowerCase()}`);
+  const name = (inp?.value || "").trim();
+  if (!name || aislesConfig[store].includes(name)) return;
+  aislesConfig[store].push(name);
+  inp.value = "";
+  saveAislesConfig(); renderAislesSettings(); populateQuickAisles(); populateRecAisles();
+}
+
+function deleteAisle(store, idx) {
+  if (aislesConfig[store].length <= 1) return;
+  aislesConfig[store].splice(idx, 1);
+  saveAislesConfig(); renderAislesSettings(); populateQuickAisles(); populateRecAisles();
+}
+
+function moveAisle(store, idx, dir) {
+  const arr = aislesConfig[store];
+  const t = idx + dir;
+  if (t < 0 || t >= arr.length) return;
+  [arr[idx], arr[t]] = [arr[t], arr[idx]];
+  saveAislesConfig(); renderAislesSettings(); populateQuickAisles(); populateRecAisles();
+}
+
+function togglePrefsPanel() {
+  const p = document.getElementById("prefs-panel");
+  if (!p) return;
+  const open = p.classList.contains("hidden");
+  p.classList.toggle("hidden");
+  document.getElementById("prefs-toggle-btn").textContent = open ? "Fermer" : "Ouvrir";
+  if (open) renderPrefsPanel();
+}
+
+function openPrefsFromCourses() {
+  switchTab("settings");
+  setTimeout(() => {
+    const p = document.getElementById("prefs-panel");
+    if (p && p.classList.contains("hidden")) togglePrefsPanel();
+  }, 50);
+}
+
+function renderPrefsPanel() {
+  const p = document.getElementById("prefs-panel");
+  if (!p) return;
+  const keys = Object.keys(productPrefs);
+  if (!keys.length) {
+    p.innerHTML = '<div class="text-xs text-stone-500">Aucune affectation mémorisée.</div>';
+    return;
+  }
+  p.innerHTML = keys.sort().map(k => {
+    const pref = productPrefs[k] || {};
+    return `
+      <div class="flex flex-wrap items-center gap-1.5 bg-stone-50 border border-stone-200 rounded-xl px-2 py-1.5 text-[11px]">
+        <span class="font-bold flex-1 min-w-[100px] truncate">${escH(k)}</span>
+        <span class="text-stone-500">${escH(pref.store)} / ${escH(pref.aisle)}</span>
+        <button onclick="deletePrefEntry('${escA(k)}')" class="px-1.5 py-0.5 bg-red-50 text-red-600 rounded font-bold">✕</button>
+      </div>`;
+  }).join("");
+}
+
+function deletePrefEntry(key) {
+  delete productPrefs[key];
+  saveProductPrefs(); renderPrefsPanel();
+}
