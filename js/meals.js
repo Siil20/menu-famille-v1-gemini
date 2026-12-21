@@ -6,7 +6,6 @@ let currentAppFilter = "Tous";
 let currentSourceFilter = "Tous";
 let _mealIdSeq = 0;
 
-// État de la modale Fiche Recette
 let activeRecipeMealId = null;
 let activeRecipeDetail = null;
 let activeRecipeServings = 4;
@@ -55,12 +54,10 @@ function decodeHtmlEntitiesDeep(str) {
   return out;
 }
 
-// Nettoie les balises parasites Cookidoo/Recipe Keeper (<nobr>, <strong>, symboles Thermomix)
 function cleanRecipeDirectionText(raw) {
   let s = decodeHtmlEntitiesDeep(raw || "");
   s = s.replace(/<\/?(?:nobr|strong|b|em|i|span|br)\s*\/?>/gi, " ");
   s = s.replace(/<[^>]*>/g, " ");
-  // Symboles privés de police Cookidoo / Thermomix
   s = s.replace(/\uE001/g, " [Pétrin] ")
        .replace(/\uE002/g, " [Mijotage] ")
        .replace(/\uE003/g, " [Sens inverse] ")
@@ -69,6 +66,7 @@ function cleanRecipeDirectionText(raw) {
   return s.replace(/^n(\d+\.)/, "$1").replace(/\s+/g, " ").trim();
 }
 
+// CORRIGÉ : espace obligatoire après "de la", "du", "des", "de" (plus de "de lardons" → "Rdons")
 function parseIngredientLine(rawLine) {
   let txt = decodeHtmlEntitiesDeep(rawLine || "")
     .replace(/<[^>]*>/g, " ")
@@ -77,11 +75,9 @@ function parseIngredientLine(rawLine) {
   txt = txt.replace(/^[☐☑✓•\-*]+\s*/, "").trim();
   if (!txt || /^(ingr[ée]dients?|pr[ée]paration|[ée]tapes?|notes?|nutrition)\s*:?$/i.test(txt)) return null;
 
-  // Format impérial / métrique : "20 oz / 600 g de fromage", "3 tasses / 375 g de farine", "1 1/2 tasse / 375 ml de lait"
   const metricSlash = txt.match(/\/\s*(\d+(?:[.,]\d+)?\s*(?:kg|g|ml|cl|l)\b.+)$/i);
   if (metricSlash) txt = metricSlash[1].trim();
 
-  // Multiplicateur en fin de ligne : "blanc de poulet * 6", "knakis x 4", "steak de porc Lidl * 10"
   const trailingMult = txt.match(/^(.+?)\s*[*×x]\s*(\d+(?:[.,]\d+)?)\s*$/i);
   if (trailingMult && !/^\d/.test(txt)) {
     const qty = parseFloat(trailingMult[2].replace(",", ".")) || 1;
@@ -89,17 +85,14 @@ function parseIngredientLine(rawLine) {
     if (name) return { name: name.charAt(0).toUpperCase() + name.slice(1), qty, unit: "pièce(s)" };
   }
 
-  // Fractions Unicode ("2 ¼" -> "2.25", "½" -> "0.5")
   const fracValues = { "½": 0.5, "¼": 0.25, "¾": 0.75, "⅓": 0.33, "⅔": 0.67, "⅛": 0.125 };
   txt = txt.replace(/(\d+)\s*([½¼¾⅓⅔⅛])/g, (_, w, f) => String(parseInt(w, 10) + fracValues[f]));
   txt = txt.replace(/([½¼¾⅓⅔⅛])/g, (_, f) => String(fracValues[f]) + " ");
-  // Fraction texte mixte ("1 1/2 gousse" -> "1.5 gousse", "2 1/4 tasses" -> "2.25 tasses")
   txt = txt.replace(/^(\d+)\s+(\d+)\s*\/\s*(\d+)\b/, (_, w, n, d) => {
     const den = Number(d) || 1;
     return String(Math.round((parseInt(w, 10) + Number(n) / den) * 100) / 100);
   });
 
-  // Fourchettes : "400 - 500 g", "75g - 120g", "500 / 600 g", "80 à 100 g", "9 - 18 brins"
   txt = txt.replace(/^(\d+(?:[.,]\d+)?)\s*(?:g|kg|ml|cl|l)?\s*(?:-|–|\/|à)\s*\d+(?:[.,]\d+)?\s*/i, "$1 ");
   txt = txt.replace(/\s+/g, " ").trim();
 
@@ -132,8 +125,9 @@ function parseIngredientLine(rawLine) {
     "caf\\b"
   ].join("|");
 
+  const artPattern = "(?:de\\s+la\\s+|de\\s+l'\\s*|du\\s+|des\\s+|de\\s+|d'\\s*)";
   const re = new RegExp(
-    `^(\\d+(?:[.,]\\d+)?(?:\\s*\\/\\s*\\d+)?)\\s*(?:(${unitPattern})\\b)?\\s*(?:(?:de\\s+la|de\\s+l'|du|des|de|d')\\s*)?(.+)$`,
+    `^(\\d+(?:[.,]\\d+)?(?:\\s*\\/\\s*\\d+)?)\\s*(?:(${unitPattern})\\b)?\\s*(?:${artPattern})?(.+)$`,
     "i"
   );
 
@@ -163,7 +157,7 @@ function parseIngredientLine(rawLine) {
     else if (/soupe|c\.?\s*[àa]\s*s|c[àa]s/i.test(unit)) unit = "c. à s.";
     else if (/caf[ée]|th[ée]|c\.?\s*[àa]\s*c|c[àa]c|caf/i.test(unit)) unit = "c. à c.";
 
-    let name = match[3].replace(/^(?:de\s+la\s+|de\s+l'|du\s+|des\s+|de\s+|d')/i, "").trim();
+    let name = match[3].replace(/^(?:de\s+la\s+|de\s+l'\s*|du\s+|des\s+|de\s+|d'\s*)/i, "").trim();
     if (!name) return null;
     name = name.charAt(0).toUpperCase() + name.slice(1);
     return { name, qty: Math.round(qty * 100) / 100, unit };
@@ -298,11 +292,11 @@ function deleteMealFromList(id) {
 
 function resetMealsLibraryOnly() {
   if (!confirm("Vider UNIQUEMENT la bibliothèque de plats ?\n\nVotre stock, vos 6 lieux, vos rayons, vos récurrents et vos prix seront conservés.")) return;
-  if (!confirm("Confirmation finale : les plats actuels seront effacés afin d'importer une base Recipe Keeper toute propre.")) return;
+  if (!confirm("Confirmation finale : les plats actuels seront effacés.")) return;
   meals = [];
   saveMeals();
   renderAll();
-  notify("🧹 Bibliothèque de plats vidée. Importez maintenant votre .zip Recipe Keeper.");
+  notify("🧹 Bibliothèque de plats vidée.");
 }
 
 // ==================== FILTRES & RENDU BIBLIOTHÈQUE ====================
@@ -401,7 +395,7 @@ function renderLibraryStats() {
     </div>`;
 }
 
-// ==================== FICHE RECETTE COMPLÈTE (STYLE RECIPE KEEPER) ====================
+// ==================== FICHE RECETTE COMPLÈTE ====================
 async function openRecipeModal(mealId, customServings = null) {
   const meal = meals.find(m => String(m.id) === String(mealId));
   if (!meal) return;
@@ -452,7 +446,7 @@ function addActiveRecipeToShopping() {
   shoppingList = finalizeQuantities(Object.values(agg));
   saveShoppingList();
   renderShoppingList();
-  notify(`🛒 Ingrédients de « ${meal.name} » (${activeRecipeServings}${isUnitMeal(meal) ? " 🥧" : "p"}) ajoutés aux courses.`);
+  notify(`🛒 Ingrédients de « ${meal.name} » ajoutés aux courses.`);
 }
 
 function renderRecipeModalContent(meal, detail, loading) {
@@ -538,7 +532,7 @@ function renderRecipeModalContent(meal, detail, loading) {
             ? '<p class="text-xs text-stone-400"><i class="fas fa-spinner fa-spin mr-1"></i>Chargement de la préparation…</p>'
             : (directions.length
               ? `<div class="space-y-3 text-sm text-stone-700 leading-relaxed">${directions.map(step => `<p>${escH(step)}</p>`).join("")}</div>`
-              : '<p class="text-xs text-stone-400 italic">Aucune étape de préparation enregistrée pour ce plat.</p>')}
+              : '<p class="text-xs text-stone-400 italic">Aucune étape de préparation enregistrée.</p>')}
         </div>
 
         ${notes.length ? `
@@ -551,7 +545,7 @@ function renderRecipeModalContent(meal, detail, loading) {
   `;
 }
 
-// ==================== IMPORT RECIPE KEEPER (.ZIP / .HTML) SUR MESURE ====================
+// ==================== IMPORT RECIPE KEEPER (.ZIP / .HTML) ====================
 function mapRecipeKeeperCourse(raw) {
   const s = (raw || "").trim().toLowerCase();
   if (!s) return "Autre";
@@ -583,25 +577,29 @@ function extractRKServings(node) {
   const yieldEl = node.querySelector('[itemprop="recipeYield"]');
   const raw = yieldEl ? yieldEl.textContent.trim() : "";
   if (!raw) return { servings: defaultGuests || 5, yieldLabel: "" };
-  // Si exprimé en poids/volume ("300 g", "750 g"), garder l'étiquette mais éviter servings=300
-  if (/\b(?:g|kg|ml|cl|l)\b/i.test(raw)) {
-    return { servings: defaultGuests || 5, yieldLabel: raw };
-  }
+  if (/\b(?:g|kg|ml|cl|l)\b/i.test(raw)) return { servings: defaultGuests || 5, yieldLabel: raw };
   const m = raw.match(/\d+/);
-  const n = m ? Math.max(1, parseInt(m[0], 10)) : (defaultGuests || 5);
-  return { servings: n, yieldLabel: raw };
+  return { servings: m ? Math.max(1, parseInt(m[0], 10)) : (defaultGuests || 5), yieldLabel: raw };
 }
 
 function extractRKIngredients(node) {
   const out = [];
   const box = node.querySelector('[itemprop="recipeIngredients"], .recipe-ingredients');
   if (box) {
-    const ps = box.querySelectorAll("p, li");
+    const ps = Array.from(box.querySelectorAll("p, li"));
     if (ps.length) {
-      ps.forEach(p => {
-        const parsed = parseIngredientLine(p.textContent);
+      let inHeaderNoise = false;
+      for (const p of ps) {
+        const raw = (p.textContent || "").trim();
+        if (!raw) continue;
+        // Coupe net si une recette mal exportée a collé la Préparation ou la Nutrition dans les ingrédients
+        if (/^(pr[ée]paration|nutrition|partag[ée] par mon recipe keeper)\s*:?$/i.test(raw)) break;
+        if (/^(plats|source|taille de portion|temps de)\s*:/i.test(raw)) { inHeaderNoise = true; continue; }
+        if (/^ingr[ée]dients?\s*:?$/i.test(raw)) { inHeaderNoise = false; continue; }
+        if (inHeaderNoise) continue;
+        const parsed = parseIngredientLine(raw);
         if (parsed) out.push(parsed);
-      });
+      }
     } else {
       (box.innerHTML || "").split(/<br\s*\/?>|\n/i).forEach(line => {
         const parsed = parseIngredientLine(line);
@@ -752,7 +750,6 @@ async function importRecipeKeeperFile(event) {
         }
       }
 
-      // Sauvegarde de la fiche complète dans la sous-collection Firestore `recipes`
       await saveRecipeDetail(docKey, {
         name, course, categories, sourceUrl, sourceText,
         yieldLabel, prepTime, cookTime, directions, notes,
@@ -781,14 +778,9 @@ async function importRecipeKeeperFile(event) {
           rkId,
           detailKey: docKey,
           photoKey: hasPhoto ? docKey : "",
-          name,
-          course,
-          type,
-          app,
+          name, course, type, app,
           source: "RecipeKeeper",
-          count: 0,
-          servings,
-          ingredients,
+          count: 0, servings, ingredients,
           portionUnit: detectUnitRecipeName(name) ? "tarte" : null
         };
         meals.push(newMeal);
@@ -805,7 +797,7 @@ async function importRecipeKeeperFile(event) {
 
     saveMeals();
     renderAll();
-    status.textContent = `✅ Terminé : ${added} ajoutée(s), ${updated} mise(s) à jour, ${skipped} ignorée(s) • ${photosSaved} photo(s) envoyée(s) sur Firebase.`;
+    status.textContent = `✅ Terminé : ${added} ajoutée(s), ${updated} mise(s) à jour, ${skipped} ignorée(s) • ${photosSaved} photo(s) sur Firebase.`;
   } catch (err) {
     status.textContent = `❌ Erreur : ${err.message}`;
   }
