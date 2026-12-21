@@ -1,4 +1,4 @@
-// Configuration par défaut du projet Firebase (modifiable dans Réglages si besoin)
+// Configuration par défaut du projet Firebase (modifiable dans Réglages → ⚙️ Modifier)
 const DEFAULT_FIREBASE_CONFIG = {
   apiKey: "AIzaSyBdw4fX9AIUCc4KNJ-rj8w9Vf1B00TWQ5U",
   authDomain: "menu-famille-gemini.firebaseapp.com",
@@ -56,8 +56,37 @@ const APP_COLORS = {
   Classique: "stone"
 };
 
+const MEAL_COURSES = [
+  "Plat principal",
+  "Plat d'accompagnement",
+  "Viande",
+  "Dessert",
+  "Petit-déjeuner",
+  "Collation",
+  "Apéritif",
+  "Boulangerie",
+  "Sauces",
+  "Boisson",
+  "Autre"
+];
+
 const DAYS = ["Samedi", "Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi"];
-const EXCLUDED_MEAL_NAMES = ["xxxxxxx", "restes", "sacs congélateur", "plats préparés"];
+
+// "Sacs congélateur" est volontairement GARDÉ comme vrai plat (non exclu)
+const EXCLUDED_MEAL_NAMES = ["xxxxxxx", "restes", "plats préparés"];
+
+const SLOT_EVENTS = [
+  { key: "invites", label: "🎉 Invités" },
+  { key: "restaurant", label: "🍽 Restaurant" },
+  { key: "dehors", label: "🌳 Dehors" },
+  { key: "restes", label: "♻️ Restes" }
+];
+
+const SEASONAL_HINTS = [
+  { m: [0, 1, 10, 11], re: /salade verte|courgette|poivron|concombre|melon|gaspacho|glace/i },
+  { m: [5, 6, 7, 8], re: /endive|poireau|chou|raclette|potimarron|courge/i }
+];
+
 const STOCK_UNITS = ["pièce(s)", "g", "kg", "L", "cl", "pack(s)", "boîte(s)", "sachet(s)", "flacon(s)"];
 const PACK_WORDS = ["pièce(s)", "brique(s)", "sachet(s)", "boîte(s)", "paquet(s)", "pack(s)", "flacon(s)", "pot(s)", "bocal"];
 const SUB_WORDS = ["pièce(s)", "tranche(s)", "bouteille(s)", "portion(s)", "part(s)", "barquette(s)", "sachet(s)", "dose(s)", "gobelet(s)"];
@@ -83,5 +112,11 @@ const DEFAULT_PRICES_RAW = [
 ];
 
 function storeStyle(s) {
-  return STORE_STYLES[s] || { head: "bg-teal-500 text-white", badge: "bg-white text-teal-700", border: "border-teal-200", dot: "bg-teal-500", emoji: "🟢" };
+  return STORE_STYLES[s] || {
+    head: "bg-teal-500 text-white",
+    badge: "bg-white text-teal-700",
+    border: "border-teal-200",
+    dot: "bg-teal-500",
+    emoji: "🟢"
+  };
 }
