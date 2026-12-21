@@ -1,0 +1,411 @@
+const _memoryStorage = {};
+const safeStorage = {
+  getItem(key) {
+    try { return window.localStorage.getItem(key); }
+    catch (e) { return Object.prototype.hasOwnProperty.call(_memoryStorage, key) ? _memoryStorage[key] : null; }
+  },
+  setItem(key, val) {
+    const str = String(val);
+    _memoryStorage[key] = str;
+    try { window.localStorage.setItem(key, str); } catch (e) {}
+  },
+  removeItem(key) {
+    delete _memoryStorage[key];
+    try { window.localStorage.removeItem(key); } catch (e) {}
+  }
+};
+
+function safeJsonParse(key, fallback) {
+  try {
+    const raw = safeStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+// Clé de normalisation CONSERVATRICE : garde les variantes distinctes
+// (ex: "oignon" vs "oignon rouge", "steak haché vrac" vs "steak haché individuel")
+function normalizeIngredientKey(rawName) {
+  return String(rawName || "")
+    .toLowerCase()
+    .trim()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/^(des |de la |du |de l'|d'|un |une |les |le |la )/, "")
+    .replace(/\s+/g, " ");
+}
+
+function normalizeTitleKey(str) {
+  return String(str || "")
+    .toLowerCase()
+    .trim()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/\([^)]*\)/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function localISODate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function currentSaturdayISO() {
+  const d = new Date();
+  const day = d.getDay();
+  // Samedi = 6. Si dimanche (0), on remonte au samedi d'hier (-1).
+  const diff = day === 0 ? -1 : (6 - day);
+  d.setDate(d.getDate() + diff);
+  return localISODate(d);
+}
+
+// État global de l'application (V1 Gemini — tout vide de base, semaines indépendantes par date)
+let meals = safeJsonParse("g1_meals", []);
+let weeksData = safeJsonParse("g1_weeks", {}); // { "YYYY-MM-DD": { "midi-0": [...], "soir-6": [...] } }
+let startDate = safeStorage.getItem("g1_startDate") || currentSaturdayISO();
+let defaultGuests = parseInt(safeStorage.getItem("g1_defaultGuests")) || 5;
+let shoppingList = safeJsonParse("g1_shoppingList", []);
+let recurringGroups = safeJsonParse("g1_recurringGroups", []);
+let shoppingHistory = safeJsonParse("g1_shoppingHistory", []);
+let productPrefs = safeJsonParse("g1_productPrefs", {});
+let manualQtyOverrides = safeJsonParse("g1_manualQtyOverrides", {});
+let itemPrices = safeJsonParse("g1_itemPrices", {});
+let stores = safeJsonParse("g1_stores", ["Lidl", "Carrefour"]);
+let aislesConfig = safeJsonParse("g1_aislesConfig", {
+  Lidl: [...DEFAULT_AISLES_LIDL],
+  Carrefour: [...DEFAULT_AISLES_CARREFOUR]
+});
+let stock = safeJsonParse("g1_stock", []);
+let stockLocations = safeJsonParse("g1_stockLocations", DEFAULT_STOCK_LOCATIONS.map(l => ({ ...l })));
+let vacationMode = safeJsonParse("g1_vacationMode", false);
+let mealPhotos = safeJsonParse("g1_mealPhotos", {}); // Cache local + sous-collection Firestore
+
+// Sync Firebase
+let db = null;
+let unsubscribeFirestore = null;
+let isApplyingRemoteUpdate = false;
+let cloudEverConnected = false;
+let pendingCloudPush = false;
+let lastLocalWrite = 0;
+
+function markLocalWrite() { lastLocalWrite = Date.now(); }
+
+function saveMeals() { markLocalWrite(); safeStorage.setItem("g1_meals", JSON.stringify(meals)); syncToCloud(); }
+function saveWeeks() { markLocalWrite(); safeStorage.setItem("g1_weeks", JSON.stringify(weeksData)); syncToCloud(); }
+function saveShoppingList() { markLocalWrite(); safeStorage.setItem("g1_shoppingList", JSON.stringify(shoppingList)); syncToCloud(); }
+function saveRecurring() { markLocalWrite(); safeStorage.setItem("g1_recurringGroups", JSON.stringify(recurringGroups)); syncToCloud(); }
+function saveHistory() { markLocalWrite(); safeStorage.setItem("g1_shoppingHistory", JSON.stringify(shoppingHistory)); syncToCloud(); }
+function saveProductPrefs() { markLocalWrite(); safeStorage.setItem("g1_productPrefs", JSON.stringify(productPrefs)); syncToCloud(); }
+function saveManualOverrides() { markLocalWrite(); safeStorage.setItem("g1_manualQtyOverrides", JSON.stringify(manualQtyOverrides)); syncToCloud(); }
+function saveItemPrices() { markLocalWrite(); safeStorage.setItem("g1_itemPrices", JSON.stringify(itemPrices)); syncToCloud(); }
+function saveStores() { markLocalWrite(); safeStorage.setItem("g1_stores", JSON.stringify(stores)); syncToCloud(); }
+function saveAislesConfig() { markLocalWrite(); safeStorage.setItem("g1_aislesConfig", JSON.stringify(aislesConfig)); syncToCloud(); }
+function saveStock() { markLocalWrite(); safeStorage.setItem("g1_stock", JSON.stringify(stock)); syncToCloud(); }
+function saveStockLocations() { markLocalWrite(); safeStorage.setItem("g1_stockLocations", JSON.stringify(stockLocations)); syncToCloud(); }
+function saveVacationMode() { markLocalWrite(); safeStorage.setItem("g1_vacationMode", JSON.stringify(vacationMode)); syncToCloud(); }
+
+// Sauvegarde photo dans la sous-collection Firestore families/{id}/photos/{photoKey}
+async function saveMealPhoto(titleKey, dataUrl) {
+  if (!titleKey || !dataUrl) return;
+  mealPhotos[titleKey] = dataUrl;
+  try { safeStorage.setItem("g1_mealPhotos", JSON.stringify(mealPhotos)); } catch (e) {}
+  if (db && cloudEverConnected) {
+    const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
+    try {
+      await db.collection("families").doc(familyId).collection("photos").doc(titleKey).set({
+        dataUrl,
+        updatedAt: new Date().toISOString()
+      });
+    } catch (e) { console.warn("Erreur upload photo:", e); }
+  }
+}
+
+async function loadPhotosFromCloud(familyId) {
+  if (!db) return;
+  try {
+    const snap = await db.collection("families").doc(familyId).collection("photos").get();
+    snap.forEach(doc => {
+      const d = doc.data();
+      if (d && d.dataUrl) mealPhotos[doc.id] = d.dataUrl;
+    });
+    try { safeStorage.setItem("g1_mealPhotos", JSON.stringify(mealPhotos)); } catch (e) {}
+    if (typeof renderMealList === "function") renderMealList();
+  } catch (e) { console.warn("Chargement photos impossible:", e); }
+}
+
+function initFirebaseFromStorage() {
+  const savedCfg = safeStorage.getItem("g1_fbConfig");
+  const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
+  const fidEl = document.getElementById("fb-family-id");
+  if (fidEl) fidEl.value = familyId;
+
+  let cfg = DEFAULT_FIREBASE_CONFIG;
+  if (savedCfg) {
+    try { cfg = JSON.parse(savedCfg); } catch (e) { cfg = DEFAULT_FIREBASE_CONFIG; }
+  }
+  const inp = document.getElementById("fb-config-input");
+  if (inp) inp.value = JSON.stringify(cfg, null, 2);
+  connectFirebase(cfg, familyId);
+}
+
+function parseLooseFirebaseConfig(rawText) {
+  const match = String(rawText || "").trim().match(/\{[\s\S]*\}/);
+  if (!match) throw new Error("Aucun bloc { ... } trouvé.");
+  const block = match[0];
+  try {
+    return JSON.parse(block);
+  } catch (e1) {
+    const jsonReady = block
+      .replace(/([{,]\s*)([a-zA-Z0-9_]+)(\s*):/g, '$1"$2":')
+      .replace(/,\s*([}\]])/g, "$1");
+    return JSON.parse(jsonReady);
+  }
+}
+
+function saveAndConnectFirebase() {
+  const raw = document.getElementById("fb-config-input").value.trim();
+  const familyId = document.getElementById("fb-family-id").value.trim() || DEFAULT_FAMILY_ID;
+  try {
+    const cfg = parseLooseFirebaseConfig(raw);
+    safeStorage.setItem("g1_fbConfig", JSON.stringify(cfg));
+    safeStorage.setItem("g1_fbFamilyId", familyId);
+    connectFirebase(cfg, familyId);
+  } catch (e) {
+    alert("Format Firebase invalide. Copiez le bloc { \"apiKey\": ... }.");
+  }
+}
+
+function connectFirebase(cfg, familyId) {
+  try {
+    if (typeof firebase === "undefined") { updateSyncUI(false, "Hors-ligne"); return; }
+    if (!firebase.apps.length) firebase.initializeApp(cfg);
+    db = firebase.firestore();
+    if (unsubscribeFirestore) { unsubscribeFirestore(); unsubscribeFirestore = null; }
+
+    const attach = () => {
+      const docRef = db.collection("families").doc(familyId);
+      unsubscribeFirestore = docRef.onSnapshot(snap => {
+        cloudEverConnected = true;
+        updateSyncUI(true, familyId);
+        if (!snap.exists) { syncToCloud(); return; }
+        const data = snap.data();
+        if (!data) return;
+        if (Date.now() - lastLocalWrite < 4000) return;
+
+        isApplyingRemoteUpdate = true;
+        try {
+          if (Array.isArray(data.meals)) meals = data.meals;
+          if (data.weeksData && typeof data.weeksData === "object") weeksData = data.weeksData;
+          if (data.startDate) {
+            startDate = data.startDate;
+            const sd = document.getElementById("start-date");
+            if (sd) sd.value = startDate;
+          }
+          if (typeof data.defaultGuests === "number" && data.defaultGuests > 0) {
+            defaultGuests = data.defaultGuests;
+            const dg = document.getElementById("default-guests");
+            if (dg) dg.value = defaultGuests;
+          }
+          if (Array.isArray(data.shoppingList)) shoppingList = data.shoppingList;
+          if (Array.isArray(data.recurringGroups)) recurringGroups = data.recurringGroups;
+          if (Array.isArray(data.shoppingHistory)) shoppingHistory = data.shoppingHistory;
+          if (data.productPrefs && typeof data.productPrefs === "object") productPrefs = data.productPrefs;
+          if (data.manualQtyOverrides && typeof data.manualQtyOverrides === "object") manualQtyOverrides = data.manualQtyOverrides;
+          if (data.itemPrices && typeof data.itemPrices === "object") itemPrices = data.itemPrices;
+          if (Array.isArray(data.stores) && data.stores.length) stores = data.stores;
+          if (data.aislesConfig && typeof data.aislesConfig === "object") aislesConfig = data.aislesConfig;
+          if (Array.isArray(data.stock)) stock = data.stock;
+          if (Array.isArray(data.stockLocations) && data.stockLocations.length) stockLocations = data.stockLocations;
+          if (data.vacationMode !== undefined) vacationMode = !!data.vacationMode;
+
+          // Persistance locale complète
+          safeStorage.setItem("g1_meals", JSON.stringify(meals));
+          safeStorage.setItem("g1_weeks", JSON.stringify(weeksData));
+          safeStorage.setItem("g1_startDate", startDate);
+          safeStorage.setItem("g1_defaultGuests", String(defaultGuests));
+          safeStorage.setItem("g1_shoppingList", JSON.stringify(shoppingList));
+          safeStorage.setItem("g1_recurringGroups", JSON.stringify(recurringGroups));
+          safeStorage.setItem("g1_shoppingHistory", JSON.stringify(shoppingHistory));
+          safeStorage.setItem("g1_productPrefs", JSON.stringify(productPrefs));
+          safeStorage.setItem("g1_manualQtyOverrides", JSON.stringify(manualQtyOverrides));
+          safeStorage.setItem("g1_itemPrices", JSON.stringify(itemPrices));
+          safeStorage.setItem("g1_stores", JSON.stringify(stores));
+          safeStorage.setItem("g1_aislesConfig", JSON.stringify(aislesConfig));
+          safeStorage.setItem("g1_stock", JSON.stringify(stock));
+          safeStorage.setItem("g1_stockLocations", JSON.stringify(stockLocations));
+          safeStorage.setItem("g1_vacationMode", JSON.stringify(vacationMode));
+
+          if (typeof renderAll === "function") renderAll();
+        } finally {
+          isApplyingRemoteUpdate = false;
+        }
+        if (pendingCloudPush) { pendingCloudPush = false; syncToCloud(); }
+      }, err => {
+        cloudEverConnected = true;
+        updateSyncUI(false, err.message);
+      });
+      loadPhotosFromCloud(familyId);
+    };
+
+    if (firebase.auth().currentUser) attach();
+    else {
+      updateSyncUI(false, "Connexion Google requise");
+      firebase.auth().onAuthStateChanged(u => { if (u && !unsubscribeFirestore) attach(); });
+    }
+  } catch (err) {
+    updateSyncUI(false, err.message);
+  }
+}
+
+function signInGoogle() {
+  try {
+    const savedCfg = safeStorage.getItem("g1_fbConfig");
+    let cfg = DEFAULT_FIREBASE_CONFIG;
+    if (savedCfg) { try { cfg = JSON.parse(savedCfg); } catch (e) {} }
+    const familyId = (document.getElementById("fb-family-id")?.value || safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID).trim();
+    safeStorage.setItem("g1_fbFamilyId", familyId);
+    if (!firebase.apps.length) firebase.initializeApp(cfg);
+    const provider = new firebase.auth.GoogleAuthProvider();
+    const isStandalone = (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
+    const signIn = isStandalone ? firebase.auth().signInWithRedirect(provider) : firebase.auth().signInWithPopup(provider);
+    signIn.then(() => connectFirebase(cfg, familyId)).catch(err => updateSyncUI(false, "Connexion échouée : " + err.message));
+  } catch (err) {
+    updateSyncUI(false, err.message);
+  }
+}
+
+function disconnectFirebase() {
+  if (unsubscribeFirestore) { unsubscribeFirestore(); unsubscribeFirestore = null; }
+  if (typeof firebase !== "undefined" && firebase.auth) firebase.auth().signOut().catch(() => {});
+  db = null;
+  cloudEverConnected = false;
+  updateSyncUI(false, "Déconnecté");
+}
+
+function syncToCloud() {
+  if (!db || isApplyingRemoteUpdate) return;
+  if (!cloudEverConnected) { pendingCloudPush = true; return; }
+  const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
+  db.collection("families").doc(familyId).set({
+    meals,
+    weeksData,
+    startDate,
+    defaultGuests,
+    shoppingList,
+    recurringGroups,
+    shoppingHistory,
+    productPrefs,
+    manualQtyOverrides,
+    itemPrices,
+    stores,
+    aislesConfig,
+    stock,
+    stockLocations,
+    vacationMode,
+    updatedAt: new Date().toISOString()
+  }, { merge: true }).catch(err => {
+    console.error("Sync error:", err);
+    if (typeof notify === "function") notify("⚠️ Synchro impossible : " + (err.code || err.message));
+  });
+}
+
+function updateSyncUI(connected, info) {
+  const badge = document.getElementById("sync-badge");
+  const detail = document.getElementById("fb-status-detail");
+  if (!badge || !detail) return;
+  if (connected) {
+    badge.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800";
+    badge.innerHTML = `<i class="fas fa-cloud mr-1"></i>Synchro Direct`;
+    detail.className = "text-xs font-bold px-3 py-1 rounded-full bg-emerald-100 text-emerald-800";
+    detail.textContent = `✅ Connecté (${info})`;
+  } else {
+    badge.className = "text-[10px] font-bold px-2 py-0.5 rounded-full bg-stone-100 text-stone-500";
+    badge.innerHTML = `<i class="fas fa-hdd mr-1"></i>Local`;
+    detail.className = "text-xs font-bold px-3 py-1 rounded-full bg-red-50 text-red-700";
+    detail.textContent = `Mode local (${info})`;
+  }
+}
+
+// Snapshots quotidiens
+function snapshotDaily() {
+  try {
+    const today = localISODate(new Date());
+    const snaps = safeJsonParse("g1_dailySnapshots", {});
+    snaps[today] = { at: new Date().toISOString(), meals, weeksData, shoppingList, aislesConfig };
+    Object.keys(snaps).sort().reverse().slice(7).forEach(k => delete snaps[k]);
+    safeStorage.setItem("g1_dailySnapshots", JSON.stringify(snaps));
+  } catch (e) {}
+}
+
+function snapshotCount() {
+  return Object.keys(safeJsonParse("g1_dailySnapshots", {})).length;
+}
+
+function restoreLatestSnapshot() {
+  const snaps = safeJsonParse("g1_dailySnapshots", {});
+  const keys = Object.keys(snaps).sort().reverse();
+  if (!keys.length) { notify("Aucun snapshot disponible."); return; }
+  const s = snaps[keys[0]];
+  if (!confirm(`Restaurer la sauvegarde du ${keys[0]} ?`)) return;
+  if (Array.isArray(s.meals)) meals = s.meals;
+  if (s.weeksData) weeksData = s.weeksData;
+  if (Array.isArray(s.shoppingList)) shoppingList = s.shoppingList;
+  if (s.aislesConfig) aislesConfig = s.aislesConfig;
+  saveMeals(); saveWeeks(); saveShoppingList(); saveAislesConfig();
+  renderAll();
+  notify(`⏪ Snapshot du ${keys[0]} restauré.`);
+}
+
+// Export / Import JSON complet
+function exportData() {
+  const payload = {
+    version: "g1",
+    meals, weeksData, startDate, defaultGuests,
+    shoppingList, recurringGroups, shoppingHistory,
+    productPrefs, manualQtyOverrides, itemPrices,
+    stores, aislesConfig, stock, stockLocations, vacationMode
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `menu-famille-gemini-${localISODate(new Date())}.json`;
+  a.click();
+}
+
+function importData(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = "";
+  if (!confirm("Importer ce fichier ? Les données actuelles seront remplacées.")) return;
+  const r = new FileReader();
+  r.onload = (ev) => {
+    try {
+      const d = JSON.parse(ev.target.result);
+      if (Array.isArray(d.meals)) meals = d.meals;
+      if (d.weeksData && typeof d.weeksData === "object") weeksData = d.weeksData;
+      if (d.startDate) startDate = d.startDate;
+      if (d.defaultGuests) defaultGuests = d.defaultGuests;
+      if (Array.isArray(d.shoppingList)) shoppingList = d.shoppingList;
+      if (Array.isArray(d.recurringGroups)) recurringGroups = d.recurringGroups;
+      if (Array.isArray(d.shoppingHistory)) shoppingHistory = d.shoppingHistory;
+      if (d.productPrefs) productPrefs = d.productPrefs;
+      if (d.manualQtyOverrides) manualQtyOverrides = d.manualQtyOverrides;
+      if (d.itemPrices) itemPrices = d.itemPrices;
+      if (Array.isArray(d.stores) && d.stores.length) stores = d.stores;
+      if (d.aislesConfig) aislesConfig = d.aislesConfig;
+      if (Array.isArray(d.stock)) stock = d.stock;
+      if (Array.isArray(d.stockLocations) && d.stockLocations.length) stockLocations = d.stockLocations;
+      if (d.vacationMode !== undefined) vacationMode = !!d.vacationMode;
+
+      saveMeals(); saveWeeks(); saveShoppingList(); saveRecurring();
+      saveHistory(); saveProductPrefs(); saveManualOverrides(); saveItemPrices();
+      saveStores(); saveAislesConfig(); saveStock(); saveStockLocations(); saveVacationMode();
+      safeStorage.setItem("g1_startDate", startDate);
+      safeStorage.setItem("g1_defaultGuests", String(defaultGuests));
+      renderAll();
+      notify("✅ Import JSON réussi.");
+    } catch (err) {
+      alert("Fichier JSON invalide : " + err.message);
+    }
+  };
+  r.readAsText(file);
+}
