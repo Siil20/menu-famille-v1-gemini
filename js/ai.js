@@ -10,6 +10,7 @@ function saveGeminiKey() {
   if (!v) { notify("Collez d'abord votre clé API Gemini."); return; }
   safeStorage.setItem("g1_geminiKey", v);
   updateAiStatus();
+  document.getElementById("ai-config-box")?.classList.add("hidden");
   notify("🤖 Clé IA enregistrée sur cet appareil.");
 }
 
