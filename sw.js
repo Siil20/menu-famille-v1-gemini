@@ -1,4 +1,4 @@
-const CACHE = 'menu-famille-gemini-v1';
+const CACHE = 'menu-famille-gemini-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -9,8 +9,8 @@ const ASSETS = [
   './js/storage.js',
   './js/meals.js',
   './js/planning.js',
-  './js/shopping.js',
   './js/stock.js',
+  './js/shopping.js',
   './js/ai.js',
   './js/app.js'
 ];
@@ -37,7 +37,6 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (url.hostname.endsWith('googleapis.com') || url.hostname.endsWith('gstatic.com')) return;
 
-  // Network First pour nos fichiers locaux : les mises à jour GitHub Pages s'appliquent dès que le réseau répond
   e.respondWith(
     fetch(e.request)
       .then(resp => {
