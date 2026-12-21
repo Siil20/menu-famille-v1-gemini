@@ -472,7 +472,7 @@ function setModalAppFilter(a) {
 }
 
 function renderModalMeals() {
-  const q = (document.getElementById("modal-search")?.value || "").toLowerCase();
+  const q = (document.getElementById("modal-search")?.value || "").trim();
   const list = document.getElementById("modal-meal-list");
   if (!list) return;
 
@@ -482,8 +482,17 @@ function renderModalMeals() {
     if (modalTypeFilter !== "Tous" && m.type !== modalTypeFilter) return false;
     if (modalAppFilter !== "Tous" && m.app !== modalAppFilter) return false;
     if (!q) return true;
-    return (m.name || "").toLowerCase().includes(q) || (m.ingredients || []).some(i => (i.name || "").toLowerCase().includes(q));
-  }).sort((a, b) => modalSort === "alpha" ? (a.name || "").localeCompare(b.name || "", "fr") : (b.count || 0) - (a.count || 0));
+    return matchesSearchQuery(q, m.name, ...(m.ingredients || []).map(i => i.name));
+  }).sort((a, b) => {
+    if (q) {
+      const aTitle = matchesSearchQuery(q, a.name) ? 1 : 0;
+      const bTitle = matchesSearchQuery(q, b.name) ? 1 : 0;
+      if (aTitle !== bTitle) return bTitle - aTitle;
+    }
+    return modalSort === "alpha"
+      ? (a.name || "").localeCompare(b.name || "", "fr")
+      : (b.count || 0) - (a.count || 0);
+  });
 
   const counterEl = document.getElementById("modal-meal-counter");
   if (counterEl) counterEl.textContent = `${filtered.length} plat(s) sur ${meals.length}`;
