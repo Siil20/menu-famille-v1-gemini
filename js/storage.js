@@ -69,7 +69,8 @@ function normalizeTitleKey(str) {
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
-// Recherche souple mot par mot (ignore de/du/des/la/le, accents, œ/oe et pluriels)
+
+// Recherche souple mot par mot (ignore de/du/des/la/le, accents, œ/oe, ordre des mots et pluriels)
 function normalizeSearchText(str) {
   return String(str || "")
     .toLowerCase()
@@ -117,8 +118,7 @@ function addDaysISO(iso, days) {
   return localISODate(dt);
 }
 
-// CORRIGÉ : renvoie le samedi qui a DÉMARRÉ la semaine en cours (Sam→Ven)
-// Ex : lundi 21/12 → samedi 19/12 ; samedi 26/12 → samedi 26/12
+// Renvoie le samedi qui a démarré la semaine en cours (Sam→Ven)
 function currentSaturdayISO() {
   const d = new Date();
   const daysSinceSat = (d.getDay() + 1) % 7;
