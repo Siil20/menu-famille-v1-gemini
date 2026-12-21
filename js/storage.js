@@ -37,8 +37,6 @@ function escA(s) {
   return String(s == null ? "" : s).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
-// Clé CONSERVATRICE : préserve les variantes distinctes
-// ("oignon" != "oignon rouge", "purée de tomates" != "tomates", "steak haché en vrac" != "steak haché")
 function normalizeIngredientKey(rawName) {
   return String(rawName || "")
     .toLowerCase()
@@ -48,8 +46,6 @@ function normalizeIngredientKey(rawName) {
     .replace(/\s+/g, " ");
 }
 
-// Clé SOUPLE utilisée UNIQUEMENT pour alerter qu'un produit proche existe déjà en stock
-// (ex: "Fromage râpé" ↔ "Fromage rape", "Steak haché" ↔ "Steack haché fil 500g")
 function looseIngredientTokens(rawName) {
   const STOP = new Set(["de", "du", "des", "d", "la", "le", "les", "l", "a", "au", "aux", "en", "et", "frais", "fraiche", "surgele", "surgelee", "conserve"]);
   return String(rawName || "")
@@ -95,11 +91,12 @@ function addDaysISO(iso, days) {
   return localISODate(dt);
 }
 
+// CORRIGÉ : renvoie le samedi qui a DÉMARRÉ la semaine en cours (Sam→Ven)
+// Ex : lundi 21/12 → samedi 19/12 ; samedi 26/12 → samedi 26/12
 function currentSaturdayISO() {
   const d = new Date();
-  const day = d.getDay();
-  const diff = day === 0 ? -1 : (6 - day);
-  d.setDate(d.getDate() + diff);
+  const daysSinceSat = (d.getDay() + 1) % 7;
+  d.setDate(d.getDate() - daysSinceSat);
   return localISODate(d);
 }
 
@@ -111,9 +108,9 @@ function baseOf(qty, unit) {
   return { qty: q, unit: u };
 }
 
-// ==================== ÉTAT GLOBAL (V1 GEMINI) ====================
+// ==================== ÉTAT GLOBAL ====================
 let meals = safeJsonParse("g1_meals", []);
-let weeksData = safeJsonParse("g1_weeks", {}); // { "YYYY-MM-DD": { "midi-0": [...], ... } }
+let weeksData = safeJsonParse("g1_weeks", {});
 let startDate = safeStorage.getItem("g1_startDate") || currentSaturdayISO();
 let defaultGuests = parseInt(safeStorage.getItem("g1_defaultGuests"), 10) || 5;
 let shoppingList = safeJsonParse("g1_shoppingList", []);
@@ -131,11 +128,9 @@ let stock = safeJsonParse("g1_stock", []);
 let stockLocations = safeJsonParse("g1_stockLocations", DEFAULT_STOCK_LOCATIONS.map(l => ({ ...l })));
 let vacationMode = safeJsonParse("g1_vacationMode", false);
 
-// Caches locaux des sous-collections Firestore (photos et fiches recettes complètes)
 let mealPhotos = safeJsonParse("g1_mealPhotos", {});
 let recipeDetails = safeJsonParse("g1_recipeDetails", {});
 
-// Synchronisation Firebase
 let db = null;
 let unsubscribeFirestore = null;
 let isApplyingRemoteUpdate = false;
@@ -159,7 +154,6 @@ function saveStock() { markLocalWrite(); safeStorage.setItem("g1_stock", JSON.st
 function saveStockLocations() { markLocalWrite(); safeStorage.setItem("g1_stockLocations", JSON.stringify(stockLocations)); syncToCloud(); }
 function saveVacationMode() { markLocalWrite(); safeStorage.setItem("g1_vacationMode", JSON.stringify(vacationMode)); syncToCloud(); }
 
-// Corrige les anciennes normKey trop larges héritées de la V7 (ex: "Purée de tomates" stocké sous "tomates")
 function fixStockNormKeys() {
   let changed = false;
   if (!Array.isArray(stock)) { stock = []; return false; }
@@ -175,7 +169,7 @@ function fixStockNormKeys() {
   return changed;
 }
 
-// ==================== SOUS-COLLECTIONS FIRESTORE : PHOTOS & FICHES RECETTES ====================
+// ==================== SOUS-COLLECTIONS FIRESTORE ====================
 async function saveMealPhoto(rawKey, dataUrl) {
   if (!rawKey || !dataUrl) return;
   const docKey = safeDocId(rawKey);
@@ -275,13 +269,9 @@ function parseLooseFirebaseConfig(rawText) {
   const match = String(rawText || "").trim().match(/\{[\s\S]*\}/);
   if (!match) throw new Error("Aucun bloc { ... } trouvé.");
   const block = match[0];
-  try {
-    return JSON.parse(block);
-  } catch (e1) {
-    const jsonReady = block
-      .replace(/([{,]\s*)([a-zA-Z0-9_]+)(\s*):/g, '$1"$2":')
-      .replace(/,\s*([}\]])/g, "$1");
-    return JSON.parse(jsonReady);
+  try { return JSON.parse(block); }
+  catch (e1) {
+    return JSON.parse(block.replace(/([{,]\s*)([a-zA-Z0-9_]+)(\s*):/g, '$1"$2":').replace(/,\s*([}\]])/g, "$1"));
   }
 }
 
@@ -411,21 +401,10 @@ function syncToCloud() {
   if (!cloudEverConnected) { pendingCloudPush = true; return; }
   const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
   db.collection("families").doc(familyId).set({
-    meals,
-    weeksData,
-    startDate,
-    defaultGuests,
-    shoppingList,
-    recurringGroups,
-    shoppingHistory,
-    productPrefs,
-    manualQtyOverrides,
-    itemPrices,
-    stores,
-    aislesConfig,
-    stock,
-    stockLocations,
-    vacationMode,
+    meals, weeksData, startDate, defaultGuests,
+    shoppingList, recurringGroups, shoppingHistory,
+    productPrefs, manualQtyOverrides, itemPrices,
+    stores, aislesConfig, stock, stockLocations, vacationMode,
     updatedAt: new Date().toISOString()
   }, { merge: true }).catch(err => {
     console.error("Sync error:", err);
@@ -450,7 +429,6 @@ function updateSyncUI(connected, info) {
   }
 }
 
-// ==================== SNAPSHOTS & EXPORT / IMPORT ====================
 function snapshotDaily() {
   try {
     const today = localISODate(new Date());
@@ -461,9 +439,7 @@ function snapshotDaily() {
   } catch (e) {}
 }
 
-function snapshotCount() {
-  return Object.keys(safeJsonParse("g1_dailySnapshots", {})).length;
-}
+function snapshotCount() { return Object.keys(safeJsonParse("g1_dailySnapshots", {})).length; }
 
 function restoreLatestSnapshot() {
   const snaps = safeJsonParse("g1_dailySnapshots", {});
@@ -483,15 +459,13 @@ function restoreLatestSnapshot() {
 
 function exportData() {
   const payload = {
-    version: "g1",
-    meals, weeksData, startDate, defaultGuests,
+    version: "g1", meals, weeksData, startDate, defaultGuests,
     shoppingList, recurringGroups, shoppingHistory,
     productPrefs, manualQtyOverrides, itemPrices,
     stores, aislesConfig, stock, stockLocations, vacationMode
   };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
   a.download = `menu-famille-gemini-${localISODate(new Date())}.json`;
   a.click();
 }
@@ -529,19 +503,16 @@ function importData(e) {
       if (typeof populateStoreSelects === "function") populateStoreSelects();
       renderAll();
       notify("✅ Import JSON complet réussi.");
-    } catch (err) {
-      alert("Fichier JSON invalide : " + err.message);
-    }
+    } catch (err) { alert("Fichier JSON invalide : " + err.message); }
   };
   r.readAsText(file);
 }
 
-// Import sélectif : garde les plats et le planning actuels, récupère uniquement Stock / Rayons / Récurrents / Affectations / Prix
 function importSettingsAndStockOnly(e) {
   const file = e.target.files[0];
   if (!file) return;
   e.target.value = "";
-  if (!confirm("Importer uniquement Stock, Lieux, Enseignes/Rayons, Récurrents, Affectations et Prix depuis ce JSON ?\n(Vos plats et votre planning actuels ne seront pas touchés.)")) return;
+  if (!confirm("Importer uniquement Stock, Lieux, Enseignes/Rayons, Récurrents, Affectations et Prix ?")) return;
   const r = new FileReader();
   r.onload = (ev) => {
     try {
@@ -556,9 +527,7 @@ function importSettingsAndStockOnly(e) {
       if (typeof populateStoreSelects === "function") populateStoreSelects();
       renderAll();
       notify("✅ Stock, rayons, récurrents et affectations importés (plats intacts).");
-    } catch (err) {
-      alert("Fichier JSON invalide : " + err.message);
-    }
+    } catch (err) { alert("Fichier JSON invalide : " + err.message); }
   };
   r.readAsText(file);
 }
