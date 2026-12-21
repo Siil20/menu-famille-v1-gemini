@@ -1,7 +1,7 @@
 let stockLocFilter = "all";
 let stockSearch = "";
 let stockSort = safeStorage.getItem("g1_stockSort") || "alpha";
-let openStockGroups = {}; // Replié par défaut : on clique sur un produit pour afficher le détail
+let openStockGroups = {}; // Replié par défaut : un clic sur la barre cyan déplie le détail
 let stockMiniExpanded = false;
 let stockAddRowOpen = false;
 let stockPasteRowOpen = false;
@@ -388,7 +388,7 @@ function toggleStockMiniExpanded() {
 }
 
 function setStockLocFilter(v) { stockLocFilter = v; renderStockPage(); }
-function setStockSearch(v) { stockSearch = (v || "").trim().toLowerCase(); renderStockItemsOnly(); }
+function setStockSearch(v) { stockSearch = (v || "").trim(); renderStockItemsOnly(); }
 function setStockSort(v) {
   stockSort = v;
   safeStorage.setItem("g1_stockSort", v);
@@ -430,7 +430,7 @@ function renderStockMini() {
 function buildStockGroupsHtml() {
   let list = stock.slice();
   if (stockLocFilter !== "all") list = list.filter(s => (s.loc || "frigo") === stockLocFilter);
-  if (stockSearch) list = list.filter(s => (s.name || "").toLowerCase().includes(stockSearch) || (s.note || "").toLowerCase().includes(stockSearch));
+  if (stockSearch) list = list.filter(s => matchesSearchQuery(stockSearch, s.name, s.note));
 
   if (!list.length) {
     return `<p class="text-xs text-stone-400 italic text-center py-6">Aucun produit ${stockLocFilter !== "all" || stockSearch ? "pour ce filtre" : "en stock"}.</p>`;
