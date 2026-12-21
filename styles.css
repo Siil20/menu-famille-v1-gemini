@@ -32,6 +32,7 @@ body {
 }
 
 .filter-btn.active { background-color: #57534e; color: white; border-color: #57534e; }
+.course-filter-btn.active { background-color: #0284c7; color: white; border-color: #0284c7; }
 .app-filter-btn.active { background-color: #f97316; color: white; border-color: #f97316; }
 .source-filter-btn.active { background-color: #7c3aed; color: white; border-color: #7c3aed; }
 .tab-btn.active { background-color: #1c1917; color: #ffffff; }
@@ -40,9 +41,33 @@ body {
   @page { size: A4 landscape; margin: 5mm; }
   .no-print { display: none !important; }
   body { background-color: white !important; padding: 0 !important; margin: 0 !important; }
-  #view-planning { display: block !important; }
-  #view-library, #view-shopping, #view-stock, #view-memory, #view-settings, #mobile-day-view, #bottom-nav { display: none !important; }
-  #desktop-grid-view { display: block !important; }
+
+  body.printing-recipe #view-planning,
+  body.printing-recipe #desktop-grid-view { display: none !important; }
+  body.printing-recipe #recipe-modal {
+    display: block !important;
+    position: static !important;
+    background: white !important;
+    padding: 0 !important;
+  }
+  body.printing-recipe #recipe-modal > div {
+    max-width: 100% !important;
+    max-height: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
+
+  body:not(.printing-recipe) #view-planning { display: block !important; }
+  body:not(.printing-recipe) #view-library,
+  body:not(.printing-recipe) #view-shopping,
+  body:not(.printing-recipe) #view-stock,
+  body:not(.printing-recipe) #view-memory,
+  body:not(.printing-recipe) #view-settings,
+  body:not(.printing-recipe) #mobile-day-view,
+  body:not(.printing-recipe) #bottom-nav,
+  body:not(.printing-recipe) #recipe-modal { display: none !important; }
+  body:not(.printing-recipe) #desktop-grid-view { display: block !important; }
+
   main { padding: 0 !important; margin: 0 !important; max-width: 100% !important; width: 100% !important; }
   section { page-break-inside: avoid; margin-bottom: 4mm !important; }
   table { width: 100% !important; table-layout: fixed; border-collapse: collapse; border: 2px solid #000 !important; }
