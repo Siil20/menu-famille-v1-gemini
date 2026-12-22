@@ -6,79 +6,112 @@ let _aiSortStockShown = [];
 window.lastPhotoResults = null;
 window._lastAiRecipeAdaptation = null;
 
-function getGeminiKey() { return safeStorage.getItem("g1_geminiKey") || ""; }
+const GEMINI_MODELS_ORDER = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"];
+
+function getGeminiKey() {
+  const raw = safeStorage.getItem("g1_geminiKey") || "";
+  return String(raw).trim().replace(/^["']|["']$/g, "");
+}
 
 function saveGeminiKey() {
-  const v = (document.getElementById("gemini-key-input")?.value || "").trim();
+  const v = (document.getElementById("gemini-key-input")?.value || "").trim().replace(/^["']|["']$/g, "");
   if (!v) { notify("Collez d'abord votre clé API Gemini."); return; }
   safeStorage.setItem("g1_geminiKey", v);
+  safeStorage.removeItem("g1_geminiModel");
+  _preferredModel = "";
   updateAiStatus();
-  document.getElementById("ai-config-box")?.classList.add("hidden");
+  const st = document.getElementById("ai-test-status");
+  if (st) st.textContent = "Clé enregistrée. Cliquez sur « Tester » pour vérifier.";
   notify("🤖 Clé IA enregistrée sur cet appareil.");
 }
 
 function updateAiStatus() {
   const el = document.getElementById("ai-status");
-  if (!el) return;
+  const box = document.getElementById("ai-config-box");
   const k = getGeminiKey();
-  el.textContent = k ? "Clé enregistrée ✓" : "Non configuré";
-  el.className = k
-    ? "text-xs font-bold px-3 py-1 rounded-full bg-emerald-50 text-emerald-700"
-    : "text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-600";
+  if (el) {
+    el.textContent = k ? "Clé enregistrée ✓" : "Non configuré";
+    el.className = k
+      ? "text-xs font-bold px-3 py-1 rounded-full bg-emerald-50 text-emerald-700"
+      : "text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-600";
+  }
+  if (box && !k) box.classList.remove("hidden");
 }
 
 async function callGemini(parts) {
   const key = getGeminiKey();
-  if (!key) throw new Error("Clé API manquante (Réglages → Assistant IA → ⚙️ Modifier).");
-  const allModels = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"];
-  const models = _preferredModel ? [_preferredModel, ...allModels.filter(m => m !== _preferredModel)] : allModels;
-  let lastMsg = "";
+  if (!key) throw new Error("Clé API manquante (Réglages → Assistant IA).");
 
-  for (const model of models) {
+  const ordered = (_preferredModel && GEMINI_MODELS_ORDER.includes(_preferredModel))
+    ? [_preferredModel, ...GEMINI_MODELS_ORDER.filter(m => m !== _preferredModel)]
+    : [...GEMINI_MODELS_ORDER];
+
+  const errors = [];
+
+  for (const model of ordered) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const configs = [
+      { temperature: 0.1, response_mime_type: "application/json" },
+      { temperature: 0.1 }
+    ];
+
+    for (let ci = 0; ci < configs.length; ci++) {
       try {
         const resp = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [{ parts }],
-            generationConfig: { temperature: 0.1, response_mime_type: "application/json" }
+            generationConfig: configs[ci]
           })
         });
-        if (resp.status === 503 || resp.status === 429) {
-          lastMsg = resp.status === 429 ? "Quota temporairement atteint." : "Service surchargé, nouvelle tentative…";
-          await new Promise(r => setTimeout(r, 1500));
-          continue;
-        }
+
         if (!resp.ok) {
           const err = await resp.json().catch(() => ({}));
-          lastMsg = err?.error?.message || `Erreur ${resp.status}`;
-          if (resp.status === 400 || resp.status === 401 || resp.status === 403) throw new Error(`Clé API refusée : ${lastMsg}`);
+          const msg = err?.error?.message || `HTTP ${resp.status}`;
+          errors.push(`${model} (${resp.status}) : ${msg}`);
+
+          if (resp.status === 401 || resp.status === 403 || /api[_ ]?key/i.test(msg)) {
+            throw new Error(`Clé API refusée (${resp.status}) : ${msg}`);
+          }
+          if (resp.status === 400 && ci === 0) continue;
+          if (resp.status === 429 || resp.status === 503) {
+            await new Promise(r => setTimeout(r, 800));
+          }
           break;
         }
+
         const data = await resp.json();
-        const txt = data?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("") || "";
+        const txt = (data?.candidates?.[0]?.content?.parts || [])
+          .filter(p => !p.thought && typeof p.text === "string")
+          .map(p => p.text)
+          .join("");
+
         if (txt) {
           _preferredModel = model;
           safeStorage.setItem("g1_geminiModel", model);
           return txt;
         }
+        errors.push(`${model} : réponse vide`);
+        break;
       } catch (e) {
         if (/Clé API refusée/i.test(e.message)) throw e;
-        lastMsg = e.message;
+        errors.push(`${model} : ${e.message}`);
+        break;
       }
     }
   }
-  throw new Error(lastMsg || "Échec de l'appel Gemini.");
+  throw new Error(errors.length ? errors.join(" | ") : "Échec de l'appel Gemini.");
 }
 
 async function testGeminiKey() {
   const st = document.getElementById("ai-test-status");
   if (st) st.textContent = "Test en cours…";
+  _preferredModel = "";
+  safeStorage.removeItem("g1_geminiModel");
   try {
     await callGemini([{ text: 'Réponds uniquement {"ok":true}' }]);
-    if (st) st.textContent = `✅ Clé valide (${_preferredModel}).`;
+    if (st) st.textContent = `✅ Clé valide (modèle actif : ${_preferredModel}).`;
   } catch (e) {
     if (st) st.textContent = `❌ ${e.message}`;
   }
@@ -90,6 +123,7 @@ function parseAiJson(txt) {
   if (a >= 0 && b > a) t = t.slice(a, b + 1);
   return JSON.parse(t);
 }
+
 
 // ==================== TRI, REGROUPEMENT & RAPPROCHEMENT STOCK PAR L'IA ====================
 function closeAiSortModal() {
