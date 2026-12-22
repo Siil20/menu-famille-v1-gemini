@@ -77,7 +77,10 @@
             <button onclick="jumpToCurrentWeek()" title="Revenir à la semaine en cours" class="w-9 h-9 rounded-xl bg-stone-100 text-stone-700 border border-stone-200 font-black hover:bg-stone-200"><i class="fas fa-house text-xs"></i></button>
             <button onclick="shiftWeek(1)" title="Avancer d'1 semaine (vue glissante)" class="w-9 h-9 rounded-xl bg-stone-100 text-stone-700 border border-stone-200 font-black hover:bg-stone-200">›</button>
           </div>
-          <button onclick="fillRandomly()" class="bg-orange-50 text-orange-600 px-3 py-2 rounded-xl text-xs font-bold hover:bg-orange-100 border border-orange-200"><i class="fas fa-dice mr-1"></i> Aléatoire</button>
+          <div class="inline-flex items-center rounded-xl border border-orange-200 overflow-hidden">
+            <button onclick="fillRandomly()" class="bg-orange-50 text-orange-600 px-3 py-2 text-xs font-bold hover:bg-orange-100"><i class="fas fa-dice mr-1"></i> Aléatoire</button>
+            <button onclick="toggleRandomRulesPanel()" id="btn-random-rules" title="Configurer les règles du tirage aléatoire" class="bg-orange-100/70 text-orange-700 px-2 py-2 text-xs font-bold hover:bg-orange-200 border-l border-orange-200">⚙️</button>
+          </div>
           <button onclick="copyWeek1ToWeek2()" class="bg-stone-100 text-stone-700 px-3 py-2 rounded-xl text-xs font-bold hover:bg-stone-200 border border-stone-200"><i class="fas fa-copy mr-1"></i> S1 → S2</button>
           <button onclick="clearVisibleWeeks()" class="bg-red-50 text-red-600 px-3 py-2 rounded-xl text-xs font-bold hover:bg-red-100 border border-red-200"><i class="fas fa-trash-alt mr-1"></i> Vider S1+S2</button>
           <button onclick="toggleVacationMode()" id="btn-vacation" class="bg-cyan-50 text-cyan-700 px-3 py-2 rounded-xl text-xs font-bold hover:bg-cyan-100 border border-cyan-200"><i class="fas fa-umbrella-beach mr-1"></i> Vacances</button>
@@ -94,6 +97,7 @@
 
       <div id="vacation-banner" class="hidden bg-cyan-100 border border-cyan-300 text-cyan-900 rounded-xl px-4 py-2.5 text-xs no-print"></div>
       <div id="restes-panel" class="hidden bg-teal-50 border border-teal-200 rounded-2xl p-4 no-print space-y-2"></div>
+      <div id="random-rules-panel" class="hidden bg-orange-50/70 border border-orange-200 rounded-2xl p-4 no-print space-y-3"></div>
 
       <!-- Vue Mobile -->
       <div id="mobile-day-view" class="md:hidden space-y-4 no-print">
@@ -564,7 +568,11 @@
           </div>
         </div>
 
-        <button type="button" onclick="toggleModalSection('modal-filters-extra', this)" class="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-stone-50 border border-stone-200 text-[11px] font-black text-stone-600">⚙️ Filtres &amp; ajout libre <span class="arrow">▾</span></button>
+        <!-- Raccourci V1.1-B : filtre 1 clic Accompagnement + Filtres avancés -->
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="btn-modal-accompaniment" onclick="toggleModalAccompanimentMode()" class="px-2.5 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-black hover:bg-sky-100 shrink-0 transition">🥗 + Accompagnement</button>
+          <button type="button" onclick="toggleModalSection('modal-filters-extra', this)" class="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-stone-50 border border-stone-200 text-[11px] font-black text-stone-600">⚙️ Filtres &amp; ajout libre <span class="arrow">▾</span></button>
+        </div>
         <div id="modal-filters-extra" class="hidden space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
             <div class="flex flex-wrap gap-1 items-center">
@@ -619,6 +627,8 @@
           <span class="text-[10px] text-stone-400">(exclu des courses)</span>
         </div>
       </div>
+
+      <div id="modal-dlc-urgent-box" class="hidden mx-3 mt-2 bg-amber-50 border border-amber-300 rounded-xl p-2.5 space-y-1.5"></div>
 
       <div id="modal-meal-list" class="p-3 overflow-y-auto space-y-1.5 flex-1 min-h-[30vh]"></div>
     </div>
