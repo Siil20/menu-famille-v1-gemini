@@ -5,9 +5,10 @@ let _aiSortFusShown = [];
 let _aiSortStockShown = [];
 window.lastPhotoResults = null;
 window._lastAiRecipeAdaptation = null;
+window._lastAiErrors = [];
+window._lastAiDurationMs = 0;
 
 const GEMINI_MODELS_ORDER = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"];
-
 
 function getGeminiKey() {
   const raw = safeStorage.getItem("g1_geminiKey") || "";
@@ -39,15 +40,29 @@ function updateAiStatus() {
   if (box && !k) box.classList.remove("hidden");
 }
 
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function callGemini(parts) {
   const key = getGeminiKey();
   if (!key) throw new Error("Clé API manquante (Réglages → Assistant IA).");
+
+  const hasMedia = Array.isArray(parts) && parts.some(p => p && p.inline_data);
+  const timeoutMs = hasMedia ? 30000 : 10000;
 
   const ordered = (_preferredModel && GEMINI_MODELS_ORDER.includes(_preferredModel))
     ? [_preferredModel, ...GEMINI_MODELS_ORDER.filter(m => m !== _preferredModel)]
     : [...GEMINI_MODELS_ORDER];
 
   const errors = [];
+  window._lastAiErrors = errors;
 
   for (const model of ordered) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
@@ -57,15 +72,20 @@ async function callGemini(parts) {
     ];
 
     for (let ci = 0; ci < configs.length; ci++) {
+      const t0 = performance.now();
       try {
-        const resp = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts }],
-            generationConfig: configs[ci]
-          })
-        });
+        const resp = await fetchWithTimeout(
+          url,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts }],
+              generationConfig: configs[ci]
+            })
+          },
+          timeoutMs
+        );
 
         if (!resp.ok) {
           const err = await resp.json().catch(() => ({}));
@@ -76,9 +96,6 @@ async function callGemini(parts) {
             throw new Error(`Clé API refusée (${resp.status}) : ${msg}`);
           }
           if (resp.status === 400 && ci === 0) continue;
-          if (resp.status === 429 || resp.status === 503) {
-            await new Promise(r => setTimeout(r, 800));
-          }
           break;
         }
 
@@ -89,6 +106,7 @@ async function callGemini(parts) {
           .join("");
 
         if (txt) {
+          window._lastAiDurationMs = Math.round(performance.now() - t0);
           _preferredModel = model;
           safeStorage.setItem("g1_geminiModel", model);
           return txt;
@@ -97,7 +115,11 @@ async function callGemini(parts) {
         break;
       } catch (e) {
         if (/Clé API refusée/i.test(e.message)) throw e;
-        errors.push(`${model} : ${e.message}`);
+        if (e.name === "AbortError") {
+          errors.push(`${model} : délai dépassé (> ${Math.round(timeoutMs / 1000)} s)`);
+        } else {
+          errors.push(`${model} : ${e.message}`);
+        }
         break;
       }
     }
@@ -112,7 +134,11 @@ async function testGeminiKey() {
   safeStorage.removeItem("g1_geminiModel");
   try {
     await callGemini([{ text: 'Réponds uniquement {"ok":true}' }]);
-    if (st) st.textContent = `✅ Clé valide (modèle actif : ${_preferredModel}).`;
+    const secs = (window._lastAiDurationMs / 1000).toFixed(1).replace(".", ",");
+    const skipped = window._lastAiErrors.length
+      ? ` — ignorés : ${window._lastAiErrors.join(" | ")}`
+      : "";
+    if (st) st.textContent = `✅ Clé valide (${_preferredModel} en ${secs} s)${skipped}`;
   } catch (e) {
     if (st) st.textContent = `❌ ${e.message}`;
   }
@@ -124,6 +150,7 @@ function parseAiJson(txt) {
   if (a >= 0 && b > a) t = t.slice(a, b + 1);
   return JSON.parse(t);
 }
+
 
 
 // ==================== TRI, REGROUPEMENT & RAPPROCHEMENT STOCK PAR L'IA ====================
