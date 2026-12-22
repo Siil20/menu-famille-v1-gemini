@@ -134,6 +134,15 @@ function baseOf(qty, unit) {
   return { qty: q, unit: u };
 }
 
+const DEFAULT_RANDOM_RULES = {
+  fridayPasta: true,
+  fishPerWeek: 1,
+  maxBeefPerWeek: 2,
+  quickWeeknights: true,
+  prioritizeStock: true,
+  cooldownDays: 14
+};
+
 // ==================== ÉTAT GLOBAL ====================
 let meals = safeJsonParse("g1_meals", []);
 let weeksData = safeJsonParse("g1_weeks", {});
@@ -153,6 +162,7 @@ let aislesConfig = safeJsonParse("g1_aislesConfig", {
 let stock = safeJsonParse("g1_stock", []);
 let stockLocations = safeJsonParse("g1_stockLocations", DEFAULT_STOCK_LOCATIONS.map(l => ({ ...l })));
 let vacationMode = safeJsonParse("g1_vacationMode", false);
+let randomRules = Object.assign({}, DEFAULT_RANDOM_RULES, safeJsonParse("g1_randomRules", {}));
 
 let mealPhotos = safeJsonParse("g1_mealPhotos", {});
 let recipeDetails = safeJsonParse("g1_recipeDetails", {});
@@ -179,6 +189,7 @@ function saveAislesConfig() { markLocalWrite(); safeStorage.setItem("g1_aislesCo
 function saveStock() { markLocalWrite(); safeStorage.setItem("g1_stock", JSON.stringify(stock)); syncToCloud(); }
 function saveStockLocations() { markLocalWrite(); safeStorage.setItem("g1_stockLocations", JSON.stringify(stockLocations)); syncToCloud(); }
 function saveVacationMode() { markLocalWrite(); safeStorage.setItem("g1_vacationMode", JSON.stringify(vacationMode)); syncToCloud(); }
+function saveRandomRules() { markLocalWrite(); safeStorage.setItem("g1_randomRules", JSON.stringify(randomRules)); syncToCloud(); }
 
 function fixStockNormKeys() {
   let changed = false;
@@ -357,6 +368,9 @@ function connectFirebase(cfg, familyId) {
           if (Array.isArray(data.stock)) { stock = data.stock; fixStockNormKeys(); }
           if (Array.isArray(data.stockLocations) && data.stockLocations.length) stockLocations = data.stockLocations;
           if (data.vacationMode !== undefined) vacationMode = !!data.vacationMode;
+          if (data.randomRules && typeof data.randomRules === "object") {
+            randomRules = Object.assign({}, DEFAULT_RANDOM_RULES, data.randomRules);
+          }
 
           safeStorage.setItem("g1_meals", JSON.stringify(meals));
           safeStorage.setItem("g1_weeks", JSON.stringify(weeksData));
@@ -373,6 +387,7 @@ function connectFirebase(cfg, familyId) {
           safeStorage.setItem("g1_stock", JSON.stringify(stock));
           safeStorage.setItem("g1_stockLocations", JSON.stringify(stockLocations));
           safeStorage.setItem("g1_vacationMode", JSON.stringify(vacationMode));
+          safeStorage.setItem("g1_randomRules", JSON.stringify(randomRules));
 
           if (typeof populateStoreSelects === "function") populateStoreSelects();
           if (typeof renderAll === "function") renderAll();
@@ -430,7 +445,7 @@ function syncToCloud() {
     meals, weeksData, startDate, defaultGuests,
     shoppingList, recurringGroups, shoppingHistory,
     productPrefs, manualQtyOverrides, itemPrices,
-    stores, aislesConfig, stock, stockLocations, vacationMode,
+    stores, aislesConfig, stock, stockLocations, vacationMode, randomRules,
     updatedAt: new Date().toISOString()
   }, { merge: true }).catch(err => {
     console.error("Sync error:", err);
@@ -488,7 +503,7 @@ function exportData() {
     version: "g1", meals, weeksData, startDate, defaultGuests,
     shoppingList, recurringGroups, shoppingHistory,
     productPrefs, manualQtyOverrides, itemPrices,
-    stores, aislesConfig, stock, stockLocations, vacationMode
+    stores, aislesConfig, stock, stockLocations, vacationMode, randomRules
   };
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
@@ -520,10 +535,14 @@ function importData(e) {
       if (Array.isArray(d.stock)) { stock = d.stock; fixStockNormKeys(); }
       if (Array.isArray(d.stockLocations) && d.stockLocations.length) stockLocations = d.stockLocations;
       if (d.vacationMode !== undefined) vacationMode = !!d.vacationMode;
+      if (d.randomRules && typeof d.randomRules === "object") {
+        randomRules = Object.assign({}, DEFAULT_RANDOM_RULES, d.randomRules);
+      }
 
       saveMeals(); saveWeeks(); saveShoppingList(); saveRecurring();
       saveHistory(); saveProductPrefs(); saveManualOverrides(); saveItemPrices();
-      saveStores(); saveAislesConfig(); saveStock(); saveStockLocations(); saveVacationMode();
+      saveStores(); saveAislesConfig(); saveStock(); saveStockLocations();
+      saveVacationMode(); saveRandomRules();
       safeStorage.setItem("g1_startDate", startDate);
       safeStorage.setItem("g1_defaultGuests", String(defaultGuests));
       if (typeof populateStoreSelects === "function") populateStoreSelects();

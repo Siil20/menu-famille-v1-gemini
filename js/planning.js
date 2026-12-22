@@ -67,6 +67,50 @@ function formatDateShort(iso) {
   return new Date(y, m - 1, d).toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" });
 }
 
+// ==================== RAPPROCHEMENT SOUPLE STOCK ↔ INGRÉDIENTS (PARTAGÉ DLC & CUISSON) ====================
+function stockMatchesIngredientSoft(stockItem, ingName) {
+  if (!stockItem || !ingName) return false;
+  const nk = normalizeIngredientKey(ingName);
+  if (stockItem.normKey === nk) return true;
+  const itemTokens = looseIngredientTokens(ingName);
+  const sTokens = looseIngredientTokens(stockItem.name);
+  if (!itemTokens.length || !sTokens.length) return false;
+  const setS = new Set(sTokens);
+  const inter = itemTokens.filter(t => setS.has(t)).length;
+  const minLen = Math.min(itemTokens.length, sTokens.length);
+  const maxLen = Math.max(itemTokens.length, sTokens.length);
+  if (inter > 0 && ((minLen >= 2 && inter === minLen) || (maxLen === 1 && inter === 1))) {
+    const a = itemTokens.join(" "), b = sTokens.join(" ");
+    if ((a.includes("roug") !== b.includes("roug")) || (a.includes("vert") !== b.includes("vert"))) return false;
+    return true;
+  }
+  return false;
+}
+
+function getUrgentStockItems(maxDays = 4) {
+  return stock
+    .filter(s => {
+      if (!s || !s.exp) return false;
+      const d = daysUntil(s.exp);
+      return d !== null && d <= maxDays;
+    })
+    .sort((a, b) => (daysUntil(a.exp) ?? 999) - (daysUntil(b.exp) ?? 999));
+}
+
+function findCookStockMatches(ingName, normKey, baseUnit) {
+  const exactItems = stock
+    .filter(s => s.normKey === normKey && s.unit === baseUnit)
+    .sort((a, b) => (a.exp || "9999-12-31").localeCompare(b.exp || "9999-12-31"));
+  const exactTotal = Math.round(exactItems.reduce((t, s) => t + (parseFloat(s.qty) || 0), 0) * 10) / 10;
+  const exactIds = new Set(exactItems.map(s => String(s.id)));
+
+  const nearItems = stock
+    .filter(s => !exactIds.has(String(s.id)) && stockMatchesIngredientSoft(s, ingName))
+    .sort((a, b) => (a.exp || "9999-12-31").localeCompare(b.exp || "9999-12-31"));
+
+  return { exactItems, exactTotal, nearItems };
+}
+
 function updateDates() {
   const val = document.getElementById("start-date")?.value;
   if (!val) return;
@@ -242,7 +286,7 @@ function renderMobileDay() {
   });
 }
 
-// ==================== MODALE COMPOSITION DU REPAS ====================
+// ==================== MODALE COMPOSITION DU REPAS (V1.1-B : + ACCOMPAGNEMENT & DLC URGENTE) ====================
 function toggleModalSection(id, btn) {
   const el = document.getElementById(id);
   if (!el) return;
@@ -260,6 +304,7 @@ function resetCookPanel() {
 
 function openSlotModal(weekKey, slotKey) {
   activeModalRef = { weekKey, slotKey };
+  modalCourseFilter = "Tous";
   resetCookPanel();
   const [s, d] = slotKey.split("-");
   const dateStr = formatDateShort(addDaysISO(weekKey, parseInt(d, 10)));
@@ -271,6 +316,8 @@ function openSlotModal(weekKey, slotKey) {
   renderModalCurrentEntries();
   updateGuestsChipLabel();
   renderModalCourseBar();
+  updateAccompanimentQuickBtn();
+  renderModalDlcUrgent();
   renderModalMeals();
   suggestMeals(weekKey, slotKey);
   document.getElementById("slot-modal").classList.remove("hidden");
@@ -280,6 +327,104 @@ function closeSlotModal() {
   document.getElementById("slot-modal")?.classList.add("hidden");
   resetCookPanel();
   activeModalRef = null;
+}
+
+function toggleModalAccompanimentMode() {
+  if (modalCourseFilter === "Plat d'accompagnement") {
+    modalCourseFilter = "Tous";
+  } else {
+    modalCourseFilter = "Plat d'accompagnement";
+    const sInp = document.getElementById("modal-search");
+    if (sInp) sInp.value = "";
+  }
+  renderModalCourseBar();
+  updateAccompanimentQuickBtn();
+  renderModalMeals();
+}
+
+function updateAccompanimentQuickBtn() {
+  const btn = document.getElementById("btn-modal-accompaniment");
+  if (!btn) return;
+  const isActive = modalCourseFilter === "Plat d'accompagnement";
+  if (isActive) {
+    btn.className = "px-2.5 py-1.5 rounded-xl bg-sky-600 border border-sky-700 text-white text-[11px] font-black shadow-xs shrink-0 transition";
+    btn.textContent = "🥗 Accompagnements ✕";
+    return;
+  }
+
+  let needsSide = false;
+  if (activeModalRef) {
+    const entries = getEntries(activeModalRef.weekKey, activeModalRef.slotKey).filter(e => e && !e.isEvent);
+    if (entries.length > 0) {
+      const hasSide = entries.some(e => {
+        const def = findMealDefForEntry(e);
+        return def && def.course === "Plat d'accompagnement";
+      });
+      const hasProtein = entries.some(e => {
+        const def = findMealDefForEntry(e);
+        return (def && def.course === "Viande") || ["Viande", "Volaille", "Bœuf", "Poisson"].includes(e.type);
+      });
+      needsSide = hasProtein && !hasSide;
+    }
+  }
+
+  if (needsSide) {
+    btn.className = "px-2.5 py-1.5 rounded-xl bg-sky-100 border-2 border-sky-400 text-sky-900 text-[11px] font-black hover:bg-sky-200 shrink-0 transition";
+    btn.textContent = "🥗 + Accompagnement";
+  } else {
+    btn.className = "px-2.5 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-black hover:bg-sky-100 shrink-0 transition";
+    btn.textContent = "🥗 + Accompagnement";
+  }
+}
+
+// Bandeau automatique "DLC urgente" dans la modale planning
+function renderModalDlcUrgent() {
+  const box = document.getElementById("modal-dlc-urgent-box");
+  if (!box) return;
+  const urgentItems = getUrgentStockItems(4);
+  if (!urgentItems.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+
+  const planned = collectPlannedVisibleNames();
+  const candidates = meals
+    .filter(m => !EXCLUDED_MEAL_NAMES.includes((m.name || "").toLowerCase()) && (m.ingredients || []).length > 0 && !planned.has(normalizeTitleKey(m.name)))
+    .map(m => {
+      const matchedUrgent = [];
+      urgentItems.forEach(s => {
+        if ((m.ingredients || []).some(ing => stockMatchesIngredientSoft(s, ing.name))) {
+          if (!matchedUrgent.some(x => x.normKey === s.normKey)) matchedUrgent.push(s);
+        }
+      });
+      return { m, matchedUrgent };
+    })
+    .filter(x => x.matchedUrgent.length > 0)
+    .sort((a, b) => (b.matchedUrgent.length - a.matchedUrgent.length) || ((b.m.count || 0) - (a.m.count || 0)))
+    .slice(0, 3);
+
+  const urgentChips = urgentItems.slice(0, 5).map(s => {
+    const d = daysUntil(s.exp);
+    const lbl = d < 0 ? "périmé" : d === 0 ? "auj." : `J-${d}`;
+    return `<span class="inline-block px-1.5 py-0.2 rounded bg-white border ${d < 0 ? "border-red-300 text-red-700" : "border-amber-300 text-amber-900"} font-bold">${escH(s.name)} (${lbl})</span>`;
+  }).join(" ");
+
+  box.classList.remove("hidden");
+  box.innerHTML = `
+    <div class="text-[10px] font-black uppercase text-amber-800 flex flex-wrap items-center gap-1">
+      <span>⏳ À consommer vite :</span> ${urgentChips}${urgentItems.length > 5 ? ` <span class="text-amber-700">+${urgentItems.length - 5}</span>` : ""}
+    </div>
+    ${candidates.length ? `
+      <div class="flex flex-wrap gap-1.5">
+        ${candidates.map(x => `
+          <div class="inline-flex items-center rounded-lg border border-amber-300 bg-white overflow-hidden">
+            <button type="button" onclick="addMealToActiveSlot('${x.m.id}')" class="px-2 py-1 text-[11px] font-extrabold text-amber-950 hover:bg-amber-100">
+              + ${escH(x.m.name)} <span class="text-[10px] font-semibold text-amber-700">(${escH(x.matchedUrgent.map(u => u.name).join(", "))})</span>
+            </button>
+            <button type="button" onclick="openRecipeModal('${x.m.id}')" title="Fiche recette" class="px-1.5 py-1 border-l border-amber-200 text-[11px] hover:bg-amber-50">📖</button>
+          </div>`).join("")}
+      </div>` : ""}`;
 }
 
 function toggleEntryCooked(idx) {
@@ -404,7 +549,7 @@ function removeEntryFromSlot(idx) {
   const [removed] = arr.splice(idx, 1);
   setEntries(activeModalRef.weekKey, activeModalRef.slotKey, arr);
   resetCookPanel();
-  saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateGuestsChipLabel();
+  saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateGuestsChipLabel(); updateAccompanimentQuickBtn(); renderModalDlcUrgent();
   if (typeof proposeDishRemoval === "function") proposeDishRemoval([removed]);
 }
 
@@ -414,7 +559,7 @@ function clearSlotEntries() {
   scheduleUndo = JSON.stringify(weeksData);
   setEntries(activeModalRef.weekKey, activeModalRef.slotKey, []);
   resetCookPanel();
-  saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateGuestsChipLabel();
+  saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateGuestsChipLabel(); updateAccompanimentQuickBtn(); renderModalDlcUrgent();
   notify("🗑 Case vidée.");
   if (typeof proposeDishRemoval === "function") proposeDishRemoval(removed);
 }
@@ -437,7 +582,12 @@ function setModalSourceFilter(src) {
   renderModalMeals();
 }
 
-function setModalCourseFilter(c) { modalCourseFilter = c; renderModalCourseBar(); renderModalMeals(); }
+function setModalCourseFilter(c) {
+  modalCourseFilter = c;
+  renderModalCourseBar();
+  updateAccompanimentQuickBtn();
+  renderModalMeals();
+}
 
 function renderModalCourseBar() {
   const bar = document.getElementById("modal-course-bar");
@@ -538,7 +688,7 @@ function addMealToActiveSlot(mealId) {
     guests, cooked: false, uid: Date.now() + "-" + Math.random().toString(36).slice(2)
   });
   setEntries(activeModalRef.weekKey, activeModalRef.slotKey, arr);
-  saveMeals(); saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateGuestsChipLabel();
+  saveMeals(); saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateGuestsChipLabel(); updateAccompanimentQuickBtn(); renderModalDlcUrgent();
 }
 
 function addCustomEntryToSlot() {
@@ -554,7 +704,7 @@ function addCustomEntryToSlot() {
   });
   setEntries(activeModalRef.weekKey, activeModalRef.slotKey, arr);
   inp.value = "";
-  saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateGuestsChipLabel();
+  saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateGuestsChipLabel(); updateAccompanimentQuickBtn();
 }
 
 function markSlotEvent(evKey) {
@@ -567,7 +717,7 @@ function markSlotEvent(evKey) {
     isEvent: true, guests: defaultGuests, uid: Date.now() + "-" + Math.random().toString(36).slice(2)
   });
   setEntries(activeModalRef.weekKey, activeModalRef.slotKey, arr);
-  saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries();
+  saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateAccompanimentQuickBtn();
 }
 
 function isOutOfSeason(meal) {
@@ -600,7 +750,7 @@ function suggestMeals(weekKey, slotKey) {
     .filter(m => !EXCLUDED_MEAL_NAMES.includes((m.name || "").toLowerCase()) && (m.ingredients || []).length > 0 && !planned.has(normalizeTitleKey(m.name)) && !isOutOfSeason(m) && m.type !== prevType)
     .map(m => {
       let score = 1 + (m.count || 0);
-      if (m.lastMade && (Date.now() - m.lastMade) / 86400000 < 14) score *= 0.2;
+      if (m.lastMade && (Date.now() - m.lastMade) / 86400000 < (randomRules.cooldownDays || 14)) score *= 0.2;
       return { m, score };
     })
     .sort((a, b) => b.score - a.score)
@@ -667,12 +817,120 @@ function undoSchedule() {
   notify("↩️ Dernière action annulée.");
 }
 
-function pickWeightedMeal(pool) {
+// ==================== V1.1-B : RÈGLES CONFIGURABLES DU TIRAGE ALÉATOIRE ====================
+function toggleRandomRulesPanel() {
+  const el = document.getElementById("random-rules-panel");
+  if (!el) return;
+  el.classList.toggle("hidden");
+  if (!el.classList.contains("hidden")) renderRandomRulesPanel();
+}
+
+function updateRandomRule(key, value) {
+  if (key === "fishPerWeek" || key === "maxBeefPerWeek" || key === "cooldownDays") {
+    randomRules[key] = parseInt(value, 10) || 0;
+  } else {
+    randomRules[key] = !!value;
+  }
+  saveRandomRules();
+}
+
+function renderRandomRulesPanel() {
+  const el = document.getElementById("random-rules-panel");
+  if (!el) return;
+  const r = Object.assign({}, DEFAULT_RANDOM_RULES, randomRules || {});
+  el.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-orange-200 pb-2">
+      <div>
+        <span class="text-xs font-black uppercase text-orange-800">⚙️ Règles du tirage aléatoire</span>
+        <p class="text-[11px] text-stone-500">Appliquées automatiquement au bouton 🎲 Aléatoire (synchronisées sur toute la famille).</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button type="button" onclick="fillRandomly()" class="bg-orange-500 text-white px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-orange-600"><i class="fas fa-dice mr-1"></i> Tirer maintenant</button>
+        <button type="button" onclick="toggleRandomRulesPanel()" class="text-xs font-bold text-stone-500 hover:text-stone-800 px-2">Fermer</button>
+      </div>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+      <label class="flex items-center gap-2 bg-white border border-orange-200 rounded-xl px-3 py-2 cursor-pointer">
+        <input type="checkbox" ${r.fridayPasta ? "checked" : ""} onchange="updateRandomRule('fridayPasta', this.checked)" class="accent-orange-600 w-4 h-4 shrink-0">
+        <span class="font-bold text-stone-800">🍝 Vendredi soir = Pâtes</span>
+      </label>
+      <label class="flex items-center gap-2 bg-white border border-orange-200 rounded-xl px-3 py-2 cursor-pointer">
+        <input type="checkbox" ${r.quickWeeknights ? "checked" : ""} onchange="updateRandomRule('quickWeeknights', this.checked)" class="accent-orange-600 w-4 h-4 shrink-0">
+        <span class="font-bold text-stone-800">⚡ Plats rapides en semaine (Lun–Ven soir)</span>
+      </label>
+      <label class="flex items-center gap-2 bg-white border border-orange-200 rounded-xl px-3 py-2 cursor-pointer">
+        <input type="checkbox" ${r.prioritizeStock ? "checked" : ""} onchange="updateRandomRule('prioritizeStock', this.checked)" class="accent-orange-600 w-4 h-4 shrink-0">
+        <span class="font-bold text-stone-800">🧊 Prioriser stock &amp; DLC urgentes</span>
+      </label>
+      <div class="flex items-center justify-between gap-2 bg-white border border-orange-200 rounded-xl px-3 py-2">
+        <span class="font-bold text-stone-700">🐟 Poissons / semaine</span>
+        <select onchange="updateRandomRule('fishPerWeek', this.value)" class="px-2 py-1 border border-stone-200 rounded-lg text-xs font-extrabold bg-stone-50">
+          ${[0, 1, 2, 3].map(n => `<option value="${n}" ${r.fishPerWeek === n ? "selected" : ""}>${n === 0 ? "Libre" : n + " min."}</option>`).join("")}
+        </select>
+      </div>
+      <div class="flex items-center justify-between gap-2 bg-white border border-orange-200 rounded-xl px-3 py-2">
+        <span class="font-bold text-stone-700">🥩 Max bœuf / semaine</span>
+        <select onchange="updateRandomRule('maxBeefPerWeek', this.value)" class="px-2 py-1 border border-stone-200 rounded-lg text-xs font-extrabold bg-stone-50">
+          <option value="0" ${r.maxBeefPerWeek === 0 ? "selected" : ""}>Illimité</option>
+          ${[1, 2, 3].map(n => `<option value="${n}" ${r.maxBeefPerWeek === n ? "selected" : ""}>Max ${n}</option>`).join("")}
+        </select>
+      </div>
+      <div class="flex items-center justify-between gap-2 bg-white border border-orange-200 rounded-xl px-3 py-2">
+        <span class="font-bold text-stone-700">📅 Éviter répétition</span>
+        <select onchange="updateRandomRule('cooldownDays', this.value)" class="px-2 py-1 border border-stone-200 rounded-lg text-xs font-extrabold bg-stone-50">
+          ${[7, 14, 21, 30].map(n => `<option value="${n}" ${r.cooldownDays === n ? "selected" : ""}>${n} jours</option>`).join("")}
+        </select>
+      </div>
+    </div>`;
+}
+
+function parseDurationTextMinutes(txt) {
+  if (!txt) return 0;
+  const s = String(txt).toLowerCase();
+  let total = 0;
+  const hM = s.match(/(\d+)\s*(?:h|heures?)/);
+  if (hM) total += parseInt(hM[1], 10) * 60;
+  const mM = s.match(/(\d+)\s*(?:min|mn)/);
+  if (mM) total += parseInt(mM[1], 10);
+  return total;
+}
+
+function isLongMeal(meal) {
+  if (!meal) return false;
+  const key = safeDocId(meal.detailKey || meal.rkId || normalizeTitleKey(meal.name));
+  const detail = recipeDetails[key];
+  if (detail) {
+    const mins = parseDurationTextMinutes(detail.prepTime) + parseDurationTextMinutes(detail.cookTime);
+    if (mins > 50) return true;
+  }
+  return /bourguignon|carbonnade|goulasch|lasagne|gratin dauphinois|r[ôo]ti de|filet mignon farci|escab[èe]che|pot-au-feu|blanquette|tresse|brioche/i.test(meal.name || "");
+}
+
+function isPastaMeal(meal) {
+  if (!meal) return false;
+  return meal.type === "Pâtes" || /p[âa]tes?|spaghetti|gnocchi|ravioli|tortellini|cornette|farfalle|coquillette|penne|mac &|mac and/i.test(meal.name || "");
+}
+
+function pickWeightedMeal(pool, rules = null) {
+  const r = Object.assign({}, DEFAULT_RANDOM_RULES, rules || randomRules || {});
+  const urgentItems = r.prioritizeStock ? getUrgentStockItems(4) : [];
+
   const weights = pool.map(m => {
     let w = 1 + (m.count || 0);
-    if (m.lastMade && (Date.now() - m.lastMade) / 86400000 < 14) w *= 0.2;
-    return w;
+    if (m.lastMade && (Date.now() - m.lastMade) / 86400000 < (r.cooldownDays || 14)) w *= 0.2;
+    if (r.prioritizeStock && Array.isArray(m.ingredients) && m.ingredients.length > 0 && stock.length > 0) {
+      let inStockCount = 0;
+      let hasUrgent = false;
+      m.ingredients.forEach(ing => {
+        if (stock.some(s => stockMatchesIngredientSoft(s, ing.name))) inStockCount++;
+        if (urgentItems.length && urgentItems.some(u => stockMatchesIngredientSoft(u, ing.name))) hasUrgent = true;
+      });
+      if (inStockCount > 0) w *= (1 + 2 * (inStockCount / m.ingredients.length));
+      if (hasUrgent) w *= 4;
+    }
+    return Math.max(0.05, w);
   });
+
   let total = weights.reduce((a, b) => a + b, 0);
   let roll = Math.random() * total;
   for (let i = 0; i < pool.length; i++) {
@@ -683,6 +941,7 @@ function pickWeightedMeal(pool) {
 }
 
 function fillRandomly() {
+  const r = Object.assign({}, DEFAULT_RANDOM_RULES, randomRules || {});
   const planned = collectPlannedVisibleNames();
   const validMeals = meals.filter(m => {
     const nm = (m.name || "").toLowerCase();
@@ -691,45 +950,140 @@ function fillRandomly() {
     return !isOutOfSeason(m);
   });
   if (!validMeals.length) { notify("Aucun plat principal avec ingrédients disponible."); return; }
+
   scheduleUndo = JSON.stringify(weeksData);
-  const typesLast = { midi: null, soir: null };
+  let filledCount = 0;
+
+  const placeMeal = (wk, sk, pick) => {
+    setEntries(wk, sk, [{
+      id: pick.id, name: pick.name, type: pick.type || "Divers",
+      app: pick.app || "Classique", source: pick.source || "Perso",
+      guests: isUnitMeal(pick) ? 1 : defaultGuests, cooked: false,
+      uid: Date.now() + "-" + Math.random().toString(36).slice(2)
+    }]);
+    pick.lastMade = Date.now();
+    planned.add(normalizeTitleKey(pick.name));
+    filledCount++;
+  };
 
   [0, 1].forEach(wIdx => {
     const wk = weekKeyForIndex(wIdx);
+    let fishCount = 0;
+    let beefCount = 0;
+    const emptySlots = [];
+
+    ["midi", "soir"].forEach(s => {
+      for (let d = 0; d < 7; d++) {
+        const sk = `${s}-${d}`;
+        const cur = getEntries(wk, sk);
+        if (cur.length) {
+          cur.forEach(e => {
+            if (e.type === "Poisson") fishCount++;
+            if (e.type === "Bœuf") beefCount++;
+          });
+        } else {
+          emptySlots.push({ s, d, sk });
+        }
+      }
+    });
+
+    if (!emptySlots.length) return;
+
+    // 1. Règle Vendredi soir = Pâtes (d = 6, s = "soir")
+    if (r.fridayPasta) {
+      const friIdx = emptySlots.findIndex(x => x.s === "soir" && x.d === 6);
+      if (friIdx >= 0) {
+        const pastaPool = validMeals.filter(m => isPastaMeal(m) && !planned.has(normalizeTitleKey(m.name)) && (!r.quickWeeknights || !isLongMeal(m)));
+        const fallbackPasta = pastaPool.length ? pastaPool : validMeals.filter(isPastaMeal);
+        if (fallbackPasta.length) {
+          placeMeal(wk, "soir-6", pickWeightedMeal(fallbackPasta, r));
+          emptySlots.splice(friIdx, 1);
+        }
+      }
+    }
+
+    // 2. Règle Quota Poissons par semaine
+    let fishNeeded = Math.max(0, (r.fishPerWeek || 0) - fishCount);
+    while (fishNeeded > 0 && emptySlots.length > 0) {
+      const slotIdx = Math.floor(Math.random() * emptySlots.length);
+      const slot = emptySlots[slotIdx];
+      const isWeeknight = slot.s === "soir" && slot.d >= 2;
+      const fishPool = validMeals.filter(m =>
+        m.type === "Poisson" &&
+        !planned.has(normalizeTitleKey(m.name)) &&
+        (!r.quickWeeknights || !isWeeknight || !isLongMeal(m))
+      );
+      const fallbackFish = fishPool.length ? fishPool : validMeals.filter(m => m.type === "Poisson");
+      if (!fallbackFish.length) break;
+      placeMeal(wk, slot.sk, pickWeightedMeal(fallbackFish, r));
+      emptySlots.splice(slotIdx, 1);
+      fishCount++;
+      fishNeeded--;
+    }
+
+    // 3. Remplissage du reste des cases vides
+    const typesLast = { midi: null, soir: null };
     ["midi", "soir"].forEach(s => {
       for (let d = 0; d < 7; d++) {
         const sk = `${s}-${d}`;
         const cur = getEntries(wk, sk);
         if (cur.length) { typesLast[s] = cur[0].type; continue; }
-        const pool = validMeals.filter(m => !planned.has(normalizeTitleKey(m.name)) && m.type !== typesLast[s]);
-        const cands = pool.length ? pool : validMeals.filter(m => !planned.has(normalizeTitleKey(m.name)));
-        const finalPool = cands.length ? cands : validMeals;
-        const pick = pickWeightedMeal(finalPool);
-        setEntries(wk, sk, [{
-          id: pick.id, name: pick.name, type: pick.type || "Divers",
-          app: pick.app || "Classique", source: pick.source || "Perso",
-          guests: isUnitMeal(pick) ? 1 : defaultGuests, cooked: false,
-          uid: Date.now() + "-" + Math.random().toString(36).slice(2)
-        }]);
-        pick.lastMade = Date.now();
-        planned.add(normalizeTitleKey(pick.name));
+
+        const isWeeknight = s === "soir" && d >= 2;
+        const beefBlocked = r.maxBeefPerWeek > 0 && beefCount >= r.maxBeefPerWeek;
+
+        let pool = validMeals.filter(m =>
+          !planned.has(normalizeTitleKey(m.name)) &&
+          m.type !== typesLast[s] &&
+          (!beefBlocked || m.type !== "Bœuf") &&
+          (!r.quickWeeknights || !isWeeknight || !isLongMeal(m))
+        );
+        if (!pool.length) {
+          pool = validMeals.filter(m =>
+            !planned.has(normalizeTitleKey(m.name)) &&
+            (!beefBlocked || m.type !== "Bœuf")
+          );
+        }
+        if (!pool.length) pool = validMeals.filter(m => !planned.has(normalizeTitleKey(m.name)));
+        if (!pool.length) pool = validMeals;
+
+        const pick = pickWeightedMeal(pool, r);
+        placeMeal(wk, sk, pick);
+        if (pick.type === "Bœuf") beefCount++;
+        if (pick.type === "Poisson") fishCount++;
         typesLast[s] = pick.type;
       }
     });
   });
+
   saveMeals(); saveWeeks(); renderPlanning(); renderMobileDay();
-  notify("🎲 Cases vides remplies intelligemment.");
+  notify(filledCount ? `🎲 ${filledCount} case(s) remplie(s) selon vos règles.` : "ℹ️ Toutes les cases des 2 semaines sont déjà remplies.");
 }
 
 function rerollSlot() {
   if (!activeModalRef) return;
   const { weekKey, slotKey } = activeModalRef;
   const [s, dStr] = slotKey.split("-");
-  const prevType = getEntries(weekKey, `${s}-${(parseInt(dStr, 10) + 6) % 7}`)[0]?.type;
+  const d = parseInt(dStr, 10);
+  const r = Object.assign({}, DEFAULT_RANDOM_RULES, randomRules || {});
+  const prevType = getEntries(weekKey, `${s}-${(d + 6) % 7}`)[0]?.type;
   const planned = collectPlannedVisibleNames();
-  const pool = meals.filter(m => !EXCLUDED_MEAL_NAMES.includes((m.name || "").toLowerCase()) && (m.ingredients || []).length > 0 && !isOutOfSeason(m) && m.type !== prevType && !planned.has(normalizeTitleKey(m.name)));
+  const isWeeknight = s === "soir" && d >= 2;
+
+  let pool = meals.filter(m =>
+    !EXCLUDED_MEAL_NAMES.includes((m.name || "").toLowerCase()) &&
+    (m.ingredients || []).length > 0 &&
+    !isOutOfSeason(m) &&
+    m.type !== prevType &&
+    !planned.has(normalizeTitleKey(m.name)) &&
+    (!r.quickWeeknights || !isWeeknight || !isLongMeal(m))
+  );
+  if (!pool.length) {
+    pool = meals.filter(m => !EXCLUDED_MEAL_NAMES.includes((m.name || "").toLowerCase()) && (m.ingredients || []).length > 0 && !isOutOfSeason(m) && !planned.has(normalizeTitleKey(m.name)));
+  }
   if (!pool.length) { notify("Aucun autre plat disponible."); return; }
-  const pick = pickWeightedMeal(pool);
+
+  const pick = pickWeightedMeal(pool, r);
   const oldEntries = [...getEntries(weekKey, slotKey)];
   scheduleUndo = JSON.stringify(weeksData);
   setEntries(weekKey, slotKey, [{
@@ -740,12 +1094,34 @@ function rerollSlot() {
   }]);
   pick.lastMade = Date.now();
   resetCookPanel();
-  saveMeals(); saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); suggestMeals(weekKey, slotKey);
+  saveMeals(); saveWeeks(); renderPlanning(); renderMobileDay(); renderModalCurrentEntries(); updateAccompanimentQuickBtn(); renderModalDlcUrgent(); suggestMeals(weekKey, slotKey);
   notify(`🎲 Case relancée : ${pick.name}`);
   if (typeof proposeDishRemoval === "function") proposeDishRemoval(oldEntries);
 }
 
-// ==================== PLAT RÉALISÉ : MARQUER ✅ + DÉDUIRE OU NON DU STOCK ====================
+// ==================== V1.1-B : PLAT RÉALISÉ + DÉDUCTION STOCK SOUPLE ====================
+function defaultNearDeductQty(recipeQty, recipeUnit, stockItem) {
+  if (!stockItem) return 1;
+  const bRec = baseOf(recipeQty, recipeUnit);
+  if (bRec.unit === stockItem.unit) return Math.min(stockItem.qty, Math.round(bRec.qty * 10) / 10);
+  // Unités différentes (ex: 150 g demandés vs stock en pièce(s)/sachet(s)/boîte(s)) -> 1 unité par défaut
+  return Math.min(stockItem.qty, 1);
+}
+
+function onCookNearSelectChange(idx) {
+  const row = cookRows[idx];
+  const sel = document.getElementById(`cook-stock-sel-${idx}`);
+  const qtyInp = document.getElementById(`cook-qty-${idx}`);
+  const unitSpan = document.getElementById(`cook-unit-${idx}`);
+  if (!row || !sel) return;
+  const s = stock.find(x => String(x.id) === String(sel.value));
+  if (!s) return;
+  row.selectedStockId = s.id;
+  row.deductUnit = s.unit;
+  if (qtyInp) qtyInp.value = defaultNearDeductQty(row.qty, row.unit, s);
+  if (unitSpan) unitSpan.textContent = s.unit;
+}
+
 function toggleCookPanel() {
   if (!activeModalRef) return;
   cookPanelOpen = !cookPanelOpen;
@@ -765,12 +1141,30 @@ function toggleCookPanel() {
     if (!mealDef || !Array.isArray(mealDef.ingredients)) return;
     const ratio = entryRatioFor(e, mealDef);
     mealDef.ingredients.forEach(ing => {
-      cookRows.push({
-        name: ing.name,
-        normKey: normalizeIngredientKey(ing.name),
-        qty: Math.round((ing.qty || 0) * ratio * 10) / 10,
-        unit: ing.unit || "pièce(s)"
-      });
+      const normKey = normalizeIngredientKey(ing.name);
+      const qty = Math.round((ing.qty || 0) * ratio * 10) / 10;
+      const unit = ing.unit || "pièce(s)";
+      const b = baseOf(qty, unit);
+      const { exactTotal, nearItems } = findCookStockMatches(ing.name, normKey, b.unit);
+      if (exactTotal > 0) {
+        cookRows.push({
+          name: ing.name, normKey, qty, unit,
+          mode: "exact", exactTotal, exactUnit: b.unit, deductQty: qty, deductUnit: unit
+        });
+      } else if (nearItems.length > 0) {
+        const firstNear = nearItems[0];
+        cookRows.push({
+          name: ing.name, normKey, qty, unit,
+          mode: "near", nearItems, selectedStockId: firstNear.id,
+          deductQty: defaultNearDeductQty(qty, unit, firstNear),
+          deductUnit: firstNear.unit
+        });
+      } else {
+        cookRows.push({
+          name: ing.name, normKey, qty, unit,
+          mode: "none", deductQty: qty, deductUnit: unit
+        });
+      }
     });
   });
 
@@ -779,17 +1173,51 @@ function toggleCookPanel() {
     <div class="text-[11px] font-black uppercase text-emerald-700">✅ Valider le repas et choisir les ingrédients à déduire du stock :</div>
     ${cookRows.length ? `
       <div class="flex gap-2">
-        <button type="button" onclick="cookToggleAll(true)" class="px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">Tout déduire</button>
+        <button type="button" onclick="cookToggleAll(true)" class="px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">Tout déduire (en stock)</button>
         <button type="button" onclick="cookToggleAll(false)" class="px-2 py-0.5 rounded-lg bg-stone-50 border border-stone-200 text-[10px] font-bold text-stone-600">Ne rien déduire</button>
       </div>
       <div class="space-y-1.5">
-        ${cookRows.map((r, i) => `
-          <div class="flex items-center gap-2">
-            <input type="checkbox" id="cook-check-${i}" checked class="accent-emerald-600 w-4 h-4 shrink-0">
-            <span class="flex-1 min-w-0 text-xs font-bold text-stone-800 truncate">${escH(r.name)}</span>
-            <input type="number" id="cook-qty-${i}" value="${r.qty}" min="0" step="0.1" class="w-16 px-2 py-1 border border-stone-200 rounded text-xs font-black text-center outline-none focus:border-emerald-500">
-            <span class="text-[10px] text-stone-500 w-14 shrink-0">${escH(r.unit)}</span>
-          </div>`).join("")}
+        ${cookRows.map((r, i) => {
+          if (r.mode === "exact") {
+            return `
+              <div class="p-1.5 rounded-lg bg-cyan-50/40 border border-cyan-100 space-y-1">
+                <div class="flex items-center gap-2">
+                  <input type="checkbox" id="cook-check-${i}" checked class="accent-emerald-600 w-4 h-4 shrink-0">
+                  <div class="flex-1 min-w-0">
+                    <div class="text-xs font-bold text-stone-800 truncate">${escH(r.name)}</div>
+                    <div class="text-[10px] font-semibold text-cyan-700">🧊 En stock : ${escH(fmtStockQty({ qty: r.exactTotal, unit: r.exactUnit }))}</div>
+                  </div>
+                  <input type="number" id="cook-qty-${i}" value="${r.deductQty}" min="0" step="0.1" class="w-16 px-2 py-1 border border-stone-200 rounded text-xs font-black text-center outline-none focus:border-emerald-500 bg-white">
+                  <span id="cook-unit-${i}" class="text-[10px] text-stone-500 w-14 shrink-0">${escH(r.deductUnit)}</span>
+                </div>
+              </div>`;
+          }
+          if (r.mode === "near") {
+            return `
+              <div class="p-1.5 rounded-lg bg-amber-50/70 border border-amber-200 space-y-1">
+                <div class="flex items-center gap-2">
+                  <input type="checkbox" id="cook-check-${i}" checked class="accent-amber-600 w-4 h-4 shrink-0">
+                  <div class="flex-1 min-w-0">
+                    <div class="text-xs font-bold text-stone-900 truncate">${escH(r.name)} <span class="text-[10px] font-normal text-stone-500">(recette : ${r.qty} ${escH(r.unit)})</span></div>
+                  </div>
+                  <input type="number" id="cook-qty-${i}" value="${r.deductQty}" min="0" step="0.1" class="w-16 px-2 py-1 border border-amber-300 rounded text-xs font-black text-center outline-none focus:border-amber-500 bg-white">
+                  <span id="cook-unit-${i}" class="text-[10px] font-bold text-amber-800 w-14 shrink-0">${escH(r.deductUnit)}</span>
+                </div>
+                <div class="flex items-center gap-1.5 pl-6">
+                  <span class="text-[10px] font-black text-amber-800 shrink-0">💡 Stock proche :</span>
+                  <select id="cook-stock-sel-${i}" onchange="onCookNearSelectChange(${i})" class="flex-1 min-w-0 px-1.5 py-0.5 border border-amber-200 rounded text-[10px] font-bold bg-white text-stone-700">
+                    ${r.nearItems.map(s => `<option value="${s.id}">${escH(s.name)} — ${escH(fmtStockQty(s))} (${escH(locInfo(s.loc || "frigo").label)})</option>`).join("")}
+                  </select>
+                </div>
+              </div>`;
+          }
+          return `
+            <div class="flex items-center gap-2 px-1.5 py-1 opacity-55">
+              <input type="checkbox" id="cook-check-${i}" disabled class="w-4 h-4 shrink-0">
+              <span class="flex-1 min-w-0 text-xs text-stone-500 truncate">${escH(r.name)} (${r.qty} ${escH(r.unit)})</span>
+              <span class="text-[10px] italic text-stone-400 shrink-0">absent du stock</span>
+            </div>`;
+        }).join("")}
       </div>` : '<p class="text-xs text-stone-400 italic">Aucun ingrédient enregistré — le plat sera simplement marqué ✅ Fait.</p>'}
     <div class="pt-1.5 border-t border-stone-100 space-y-1">
       <label class="flex items-center gap-2 text-xs font-bold text-emerald-800"><input type="checkbox" id="cook-mark-done" checked class="accent-emerald-600 w-4 h-4"> Afficher le symbole ✅ « Fait » dans le planning</label>
@@ -799,31 +1227,61 @@ function toggleCookPanel() {
 }
 
 function cookToggleAll(on) {
-  cookRows.forEach((_, i) => { const el = document.getElementById(`cook-check-${i}`); if (el) el.checked = on; });
+  cookRows.forEach((r, i) => {
+    if (r.mode === "none") return;
+    const el = document.getElementById(`cook-check-${i}`);
+    if (el) el.checked = on;
+  });
+}
+
+function syncStockPackCountAfterDeduct(s) {
+  if (!s) return;
+  if (s.packSize && s.packSize > 0) {
+    const pb = baseOf(s.packSize, s.packSizeUnit || s.unit);
+    if (pb.qty > 0 && pb.unit === s.unit) {
+      const sub = (s.subCount && s.subCount > 0) ? s.subCount : 1;
+      s.packCount = Math.max(0, Math.round((s.qty / (pb.qty * sub)) * 10) / 10);
+    }
+  } else {
+    s.packCount = s.qty;
+  }
 }
 
 function applyCookDeduction() {
   let touched = 0;
   cookRows.forEach((r, i) => {
+    if (r.mode === "none") return;
     if (!document.getElementById(`cook-check-${i}`)?.checked) return;
     const used = parseFloat(document.getElementById(`cook-qty-${i}`)?.value) || 0;
     if (used <= 0) return;
-    const b = baseOf(used, r.unit);
-    let remain = b.qty;
-    const cands = stock
-      .filter(s => s.normKey === r.normKey && s.unit === b.unit)
-      .sort((a, b2) => (a.exp || "9999-12-31").localeCompare(b2.exp || "9999-12-31"));
-    if (!cands.length) return;
-    touched++;
-    cands.forEach(s => {
-      if (remain <= 0) return;
-      const take = Math.min(s.qty, remain);
-      s.qty = Math.round((s.qty - take) * 10) / 10;
-      if (!s.packSize) s.packCount = s.qty;
-      remain = Math.round((remain - take) * 10) / 10;
-    });
-    stock = stock.filter(s => s.qty > 0);
+
+    if (r.mode === "near") {
+      const selId = document.getElementById(`cook-stock-sel-${i}`)?.value || r.selectedStockId;
+      const target = stock.find(s => String(s.id) === String(selId));
+      if (!target) return;
+      const take = Math.min(target.qty, used);
+      target.qty = Math.round((target.qty - take) * 10) / 10;
+      syncStockPackCountAfterDeduct(target);
+      touched++;
+    } else {
+      const b = baseOf(used, r.unit);
+      let remain = b.qty;
+      const cands = stock
+        .filter(s => s.normKey === r.normKey && s.unit === b.unit)
+        .sort((a, b2) => (a.exp || "9999-12-31").localeCompare(b2.exp || "9999-12-31"));
+      if (!cands.length) return;
+      touched++;
+      cands.forEach(s => {
+        if (remain <= 0) return;
+        const take = Math.min(s.qty, remain);
+        s.qty = Math.round((s.qty - take) * 10) / 10;
+        syncStockPackCountAfterDeduct(s);
+        remain = Math.round((remain - take) * 10) / 10;
+      });
+    }
   });
+
+  stock = stock.filter(s => s.qty > 0);
   if (touched) saveStock();
 
   const shouldClear = document.getElementById("cook-clear-slot")?.checked;
@@ -866,13 +1324,12 @@ function renderVacationBanner() {
 }
 
 function computeRestesSuggestions() {
-  const stockKeys = new Set(stock.map(s => s.normKey));
   return meals
     .filter(m => !EXCLUDED_MEAL_NAMES.includes((m.name || "").toLowerCase()) && (m.ingredients || []).length > 0)
     .map(m => {
       const ings = m.ingredients;
-      const have = ings.filter(i => stockKeys.has(normalizeIngredientKey(i.name)));
-      const missing = ings.filter(i => !stockKeys.has(normalizeIngredientKey(i.name)));
+      const have = ings.filter(i => stock.some(s => stockMatchesIngredientSoft(s, i.name)));
+      const missing = ings.filter(i => !stock.some(s => stockMatchesIngredientSoft(s, i.name)));
       return { m, have, missing, ratio: have.length / ings.length };
     })
     .filter(x => x.have.length > 0)
