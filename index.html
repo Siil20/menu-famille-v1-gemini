@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
-  <title>Menu Famille — V1 Gemini</title>
+  <title>Menu Famille — V1.1 Gemini</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
   <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
@@ -29,9 +29,9 @@
       <div class="flex items-center gap-2.5">
         <div class="bg-orange-500 p-2 rounded-xl text-white shadow-sm"><i class="fas fa-utensils"></i></div>
         <div>
-          <h1 class="text-base md:text-xl font-extrabold tracking-tight leading-none">Menu Famille <span class="text-orange-500">V1 Gemini</span></h1>
+          <h1 class="text-base md:text-xl font-extrabold tracking-tight leading-none">Menu Famille <span class="text-orange-500">V1.1</span></h1>
           <div class="flex items-center gap-2 mt-0.5">
-            <p class="text-[10px] text-stone-400 font-semibold hidden sm:block">Semaines indépendantes • Fiches Recettes • Stock • IA</p>
+            <p class="text-[10px] text-stone-400 font-semibold hidden sm:block">Semaines indépendantes • Mode Cuisine • Stock • IA</p>
             <span id="sync-badge" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-stone-100 text-stone-500"><i class="fas fa-hdd mr-1"></i>Local</span>
           </div>
         </div>
@@ -148,7 +148,15 @@
     <div id="view-library" class="hidden space-y-6 no-print">
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs border-t-4 border-t-orange-500 space-y-3">
-          <h3 class="text-base font-extrabold flex items-center" id="form-title"><i class="fas fa-plus-circle mr-2 text-orange-500"></i> Nouveau Plat / Complément</h3>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-base font-extrabold flex items-center" id="form-title"><i class="fas fa-plus-circle mr-2 text-orange-500"></i> Nouveau Plat / Complément</h3>
+            <label class="px-2.5 py-1.5 rounded-xl bg-fuchsia-600 text-white text-[11px] font-bold hover:bg-fuchsia-700 cursor-pointer shadow-xs" title="Photographier une page de livre ou choisir une capture d'écran">
+              📸 Photo → Recette
+              <input type="file" accept="image/*" onchange="importRecipeFromPhoto(event)" class="hidden">
+            </label>
+          </div>
+          <div id="meal-photo-import-status" class="hidden text-xs font-bold text-fuchsia-700 bg-fuchsia-50 border border-fuchsia-200 rounded-xl px-3 py-2"></div>
+
           <input type="text" id="new-meal-name" placeholder="Ex: Pâtes, Sacs congélateur, Gratin..." class="w-full px-3 py-2 border border-stone-200 rounded-xl text-sm outline-none focus:border-orange-500">
           <div class="grid grid-cols-2 gap-2">
             <select id="new-meal-course" class="w-full px-2 py-2 border border-stone-200 rounded-xl text-xs bg-white font-semibold">
@@ -196,6 +204,39 @@
             </div>
           </div>
 
+          <!-- Éditeur complet pour plats Perso & Recettes (repliable) -->
+          <div class="border border-stone-200 rounded-xl overflow-hidden">
+            <button type="button" onclick="toggleMealDetailsEditor()" class="w-full flex items-center justify-between px-3 py-2 bg-stone-50 text-[11px] font-extrabold text-stone-700 hover:bg-stone-100">
+              <span>📝 Fiche complète (préparation, temps, source, photo)</span>
+              <span id="meal-details-editor-arrow">▾</span>
+            </button>
+            <div id="meal-details-editor-box" class="hidden p-3 space-y-2.5 bg-white border-t border-stone-200">
+              <div class="flex items-center gap-2">
+                <img id="new-meal-photo-preview" src="" alt="" class="hidden w-14 h-14 rounded-xl object-cover border border-stone-200 shrink-0">
+                <div class="flex flex-wrap gap-1.5 flex-1">
+                  <label class="px-2.5 py-1.5 rounded-lg bg-stone-100 border border-stone-200 text-[11px] font-bold text-stone-700 hover:bg-stone-200 cursor-pointer">
+                    🖼️ Photo du plat
+                    <input type="file" id="new-meal-photo-file" accept="image/*" onchange="handleNewMealPhotoSelect(event)" class="hidden">
+                  </label>
+                  <button type="button" id="btn-remove-meal-photo" onclick="removeNewMealPhoto()" class="hidden px-2 py-1.5 rounded-lg bg-red-50 border border-red-200 text-[11px] font-bold text-red-600 hover:bg-red-100">Retirer photo</button>
+                </div>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <input type="text" id="new-meal-prep" placeholder="Prép. (ex: 15 mins)" class="px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs outline-none focus:border-orange-500">
+                <input type="text" id="new-meal-cook" placeholder="Cuisson (ex: 30 mins)" class="px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs outline-none focus:border-orange-500">
+              </div>
+              <input type="text" id="new-meal-source" placeholder="Source ou lien URL (ex: Livre Cookeo p.30, https://...)" class="w-full px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs outline-none focus:border-orange-500">
+              <div>
+                <label class="text-[10px] font-bold uppercase text-stone-400 block mb-1">Étapes de préparation (une étape par ligne)</label>
+                <textarea id="new-meal-directions" rows="4" placeholder="1. Couper les légumes...&#10;2. Faire revenir 5 min..." class="w-full p-2 border border-stone-200 rounded-lg text-xs outline-none focus:border-orange-500"></textarea>
+              </div>
+              <div>
+                <label class="text-[10px] font-bold uppercase text-stone-400 block mb-1">Notes / astuces (optionnel)</label>
+                <textarea id="new-meal-notes" rows="2" placeholder="Astuces, variante enfants, accompagnement..." class="w-full p-2 border border-stone-200 rounded-lg text-xs outline-none focus:border-orange-500"></textarea>
+              </div>
+            </div>
+          </div>
+
           <div id="freq-field" class="hidden">
             <label class="text-[10px] font-bold uppercase text-stone-400">Popularité (★)</label>
             <input type="number" id="new-meal-count" class="w-full px-3 py-1.5 border border-stone-200 rounded-xl text-sm">
@@ -223,7 +264,6 @@
             <button onclick="setSourceFilter('Perso')" class="source-filter-btn px-2.5 py-1 rounded-lg text-[10px] font-bold border border-purple-200 bg-white">Perso / Base</button>
           </div>
 
-          <!-- Filtre Type de plat (Plat principal, Accompagnement, Dessert...) -->
           <div class="flex flex-wrap items-center gap-1.5 bg-sky-50/60 p-2 rounded-xl border border-sky-100" id="course-filter-bar"></div>
 
           <div class="flex flex-wrap gap-1.5" id="filter-bar">
@@ -418,7 +458,7 @@
               <button type="button" onclick="toggleConfigBox('ai-config-box', this)" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-stone-100 text-stone-700 hover:bg-stone-200 border border-stone-200">⚙️ Modifier</button>
             </div>
           </div>
-          <p class="text-xs text-stone-600">Sert au tri/rapprochement stock-courses et au scan photo/PDF des courses. La clé reste sur cet appareil.</p>
+          <p class="text-xs text-stone-600">Sert au tri/rapprochement stock-courses, scan photo/PDF, import recette par photo et substitutions en cuisine.</p>
 
           <div id="ai-config-box" class="hidden pt-2 border-t border-fuchsia-100 space-y-2">
             <div class="flex flex-wrap gap-2 items-center">
@@ -473,7 +513,7 @@
     </div>
   </main>
 
-  <!-- ==================== MODALE 1 : COMPOSITION DU REPAS (COMPLET V7 + MINIATURES) ==================== -->
+  <!-- ==================== MODALE 1 : COMPOSITION DU REPAS ==================== -->
   <div id="slot-modal" class="hidden fixed inset-0 bg-stone-900/60 z-50 flex items-end md:items-center justify-center p-0 md:p-4 no-print">
     <div class="bg-white w-full md:max-w-xl rounded-t-3xl md:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
       <div class="p-4 border-b border-stone-200 flex items-center justify-between bg-stone-50">
@@ -524,7 +564,6 @@
           </div>
         </div>
 
-        <!-- Filtres & ajout libre repliables -->
         <button type="button" onclick="toggleModalSection('modal-filters-extra', this)" class="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-stone-50 border border-stone-200 text-[11px] font-black text-stone-600">⚙️ Filtres &amp; ajout libre <span class="arrow">▾</span></button>
         <div id="modal-filters-extra" class="hidden space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
@@ -568,7 +607,6 @@
         </div>
       </div>
 
-      <!-- Suggestions & marqueurs repliables -->
       <button type="button" onclick="toggleModalSection('modal-extras', this)" class="mx-3 mt-2 flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-stone-50 border border-stone-200 text-[11px] font-black text-stone-600">💡 Suggestions &amp; marqueurs <span class="arrow">▾</span></button>
       <div id="modal-extras" class="hidden">
         <div id="modal-suggest-box" class="px-3 pt-2"></div>
@@ -586,13 +624,14 @@
     </div>
   </div>
 
-  <!-- ==================== MODALE 2 : FICHE RECETTE COMPLÈTE (STYLE RECIPE KEEPER) ==================== -->
+  <!-- ==================== MODALE 2 : FICHE RECETTE & MODE CUISINE ==================== -->
   <div id="recipe-modal" class="hidden fixed inset-0 bg-stone-900/70 z-[65] flex items-end md:items-center justify-center p-0 md:p-4">
     <div class="bg-white w-full md:max-w-4xl rounded-t-3xl md:rounded-2xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl">
       <div class="px-4 py-3 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2 bg-stone-50 no-print">
         <div class="flex flex-wrap items-center gap-1.5" id="recipe-modal-actions"></div>
-        <button onclick="closeRecipeModal()" class="w-8 h-8 rounded-full bg-stone-200 text-stone-700 font-bold">✕</button>
+        <button onclick="closeRecipeModal()" class="w-8 h-8 rounded-full bg-stone-200 text-stone-700 font-bold shrink-0">✕</button>
       </div>
+      <div id="recipe-timers-bar" class="hidden px-4 py-2 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center gap-2 no-print"></div>
       <div id="recipe-modal-body" class="p-4 md:p-6 overflow-y-auto flex-1 space-y-6"></div>
     </div>
   </div>
