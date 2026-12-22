@@ -6,9 +6,21 @@ let currentAppFilter = "Tous";
 let currentSourceFilter = "Tous";
 let _mealIdSeq = 0;
 
+// État de l'éditeur complet (photo & fiche)
+let pendingMealPhotoDataUrl = null;
+let pendingMealPhotoRemoved = false;
+
+// État de la modale Fiche Recette & Mode Cuisine (V1.1-A)
 let activeRecipeMealId = null;
 let activeRecipeDetail = null;
 let activeRecipeServings = 4;
+let recipeCheckedIngs = {};
+let recipeCheckedSteps = {};
+let cookingModeActive = false;
+let cookingWakeLock = null;
+let activeRecipeTimers = [];
+let recipeTimerInterval = null;
+let _timerSeq = 0;
 
 const COMMON_ING_UNITS = [
   "g", "kg", "ml", "cl", "L",
@@ -192,7 +204,56 @@ function parseIngredientLine(rawLine) {
   return { name: txt.charAt(0).toUpperCase() + txt.slice(1), qty: 1, unit: "pièce(s)" };
 }
 
-// ==================== FORMULAIRE BIBLIOTHÈQUE ====================
+// ==================== FORMULAIRE BIBLIOTHÈQUE & ÉDITEUR COMPLET (V1.1-A) ====================
+function toggleMealDetailsEditor(forceState = null) {
+  const box = document.getElementById("meal-details-editor-box");
+  const arrow = document.getElementById("meal-details-editor-arrow");
+  if (!box) return;
+  const open = forceState !== null ? !!forceState : box.classList.contains("hidden");
+  box.classList.toggle("hidden", !open);
+  if (arrow) arrow.textContent = open ? "▴" : "▾";
+}
+
+function resetMealDetailsEditor() {
+  pendingMealPhotoDataUrl = null;
+  pendingMealPhotoRemoved = false;
+  ["new-meal-prep", "new-meal-cook", "new-meal-source", "new-meal-directions", "new-meal-notes"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  });
+  const fileEl = document.getElementById("new-meal-photo-file");
+  if (fileEl) fileEl.value = "";
+  const prev = document.getElementById("new-meal-photo-preview");
+  if (prev) { prev.src = ""; prev.classList.add("hidden"); }
+  document.getElementById("btn-remove-meal-photo")?.classList.add("hidden");
+  const st = document.getElementById("meal-photo-import-status");
+  if (st) { st.classList.add("hidden"); st.textContent = ""; }
+  toggleMealDetailsEditor(false);
+}
+
+async function handleNewMealPhotoSelect(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  const dataUrl = await compressPhotoBlobAsync(file, 360);
+  if (!dataUrl) { notify("Impossible de lire cette photo."); return; }
+  pendingMealPhotoDataUrl = dataUrl;
+  pendingMealPhotoRemoved = false;
+  const prev = document.getElementById("new-meal-photo-preview");
+  if (prev) { prev.src = dataUrl; prev.classList.remove("hidden"); }
+  document.getElementById("btn-remove-meal-photo")?.classList.remove("hidden");
+  ev.target.value = "";
+}
+
+function removeNewMealPhoto() {
+  pendingMealPhotoDataUrl = null;
+  pendingMealPhotoRemoved = true;
+  const prev = document.getElementById("new-meal-photo-preview");
+  if (prev) { prev.src = ""; prev.classList.add("hidden"); }
+  document.getElementById("btn-remove-meal-photo")?.classList.add("hidden");
+  const fileEl = document.getElementById("new-meal-photo-file");
+  if (fileEl) fileEl.value = "";
+}
+
 function resetIngredientEditor(list = []) {
   const container = document.getElementById("meal-ingredients-editor");
   if (!container) return;
@@ -243,7 +304,7 @@ function bulkParseIngredients() {
   notify(`${lines.length} ingrédient(s) ajouté(s).`);
 }
 
-function handleMealSubmit() {
+async function handleMealSubmit() {
   const name = document.getElementById("new-meal-name").value.trim();
   if (!name) return;
   const course = document.getElementById("new-meal-course")?.value || "Plat principal";
@@ -253,6 +314,19 @@ function handleMealSubmit() {
   const ingredients = collectIngredientsFromEditor();
   const isUnit = document.getElementById("new-meal-unit").checked;
 
+  // Champs de la fiche complète
+  const prepTime = (document.getElementById("new-meal-prep")?.value || "").trim();
+  const cookTime = (document.getElementById("new-meal-cook")?.value || "").trim();
+  const rawSource = (document.getElementById("new-meal-source")?.value || "").trim();
+  const sourceUrl = /^https?:\/\//i.test(rawSource) ? rawSource : "";
+  const sourceText = rawSource;
+  const directions = (document.getElementById("new-meal-directions")?.value || "")
+    .split("\n").map(s => s.trim()).filter(Boolean);
+  const notes = (document.getElementById("new-meal-notes")?.value || "")
+    .split("\n").map(s => s.trim()).filter(Boolean);
+  const hasDetailsInput = !!(prepTime || cookTime || rawSource || directions.length || notes.length);
+
+  let targetMeal = null;
   if (editModeId !== null) {
     const idx = meals.findIndex(m => String(m.id) === String(editModeId));
     if (idx >= 0) {
@@ -262,25 +336,61 @@ function handleMealSubmit() {
         count: parseInt(document.getElementById("new-meal-count").value, 10) || 0,
         portionUnit: isUnit ? "tarte" : null
       };
+      targetMeal = meals[idx];
     }
-    cancelEdit();
   } else {
-    meals.push({
+    targetMeal = {
       id: makeCleanMealId(),
       name, course, type, app, source: "Perso", servings, ingredients,
       count: 0, portionUnit: isUnit ? "tarte" : null
-    });
+    };
+    meals.push(targetMeal);
   }
+
+  if (targetMeal) {
+    const docKey = safeDocId(targetMeal.detailKey || targetMeal.rkId || normalizeTitleKey(name));
+    if (hasDetailsInput || targetMeal.detailKey) {
+      const prevDetail = (await fetchRecipeDetail(targetMeal)) || {};
+      const updatedDetail = {
+        ...prevDetail,
+        name,
+        course,
+        prepTime,
+        cookTime,
+        sourceUrl,
+        sourceText,
+        directions,
+        notes
+      };
+      targetMeal.detailKey = docKey;
+      await saveRecipeDetail(docKey, updatedDetail);
+    }
+    if (pendingMealPhotoDataUrl) {
+      targetMeal.photoKey = docKey;
+      await saveMealPhoto(docKey, pendingMealPhotoDataUrl);
+    } else if (pendingMealPhotoRemoved) {
+      const oldKey = targetMeal.photoKey || docKey;
+      targetMeal.photoKey = "";
+      if (oldKey && mealPhotos[oldKey]) {
+        delete mealPhotos[oldKey];
+        try { safeStorage.setItem("g1_mealPhotos", JSON.stringify(mealPhotos)); } catch (e) {}
+      }
+    }
+  }
+
   saveMeals();
-  document.getElementById("new-meal-name").value = "";
-  resetIngredientEditor();
+  cancelEdit();
   renderAll();
+  notify(`✅ « ${name} » enregistré.`);
 }
 
-function startEdit(id) {
+async function startEdit(id) {
   const m = meals.find(x => String(x.id) === String(id));
   if (!m) return;
   editModeId = m.id;
+  pendingMealPhotoDataUrl = null;
+  pendingMealPhotoRemoved = false;
+
   document.getElementById("form-title").innerHTML = '<i class="fas fa-edit mr-2 text-orange-500"></i> Modifier le plat';
   document.getElementById("new-meal-name").value = m.name;
   const cSel = document.getElementById("new-meal-course");
@@ -294,8 +404,40 @@ function startEdit(id) {
   resetIngredientEditor(m.ingredients || []);
   document.getElementById("freq-field").classList.remove("hidden");
   document.getElementById("btn-cancel-edit").classList.remove("hidden");
+
+  // Photo existante
+  const photo = getMealPhoto(m);
+  const prev = document.getElementById("new-meal-photo-preview");
+  const rmBtn = document.getElementById("btn-remove-meal-photo");
+  if (photo && prev) {
+    prev.src = photo;
+    prev.classList.remove("hidden");
+    rmBtn?.classList.remove("hidden");
+  } else if (prev) {
+    prev.src = "";
+    prev.classList.add("hidden");
+    rmBtn?.classList.add("hidden");
+  }
+
   switchTab("library");
   window.scrollTo(0, 0);
+
+  // Chargement des détails de la fiche complète
+  const detail = await fetchRecipeDetail(m);
+  if (String(editModeId) !== String(m.id)) return;
+  const prepEl = document.getElementById("new-meal-prep");
+  const cookEl = document.getElementById("new-meal-cook");
+  const srcEl = document.getElementById("new-meal-source");
+  const dirEl = document.getElementById("new-meal-directions");
+  const notesEl = document.getElementById("new-meal-notes");
+  if (prepEl) prepEl.value = detail?.prepTime || "";
+  if (cookEl) cookEl.value = detail?.cookTime || "";
+  if (srcEl) srcEl.value = detail?.sourceUrl || detail?.sourceText || "";
+  if (dirEl) dirEl.value = Array.isArray(detail?.directions) ? detail.directions.join("\n") : "";
+  if (notesEl) notesEl.value = Array.isArray(detail?.notes) ? detail.notes.join("\n") : "";
+
+  const hasDetail = !!(photo || detail?.prepTime || detail?.cookTime || detail?.sourceUrl || detail?.sourceText || (detail?.directions || []).length || (detail?.notes || []).length);
+  toggleMealDetailsEditor(hasDetail);
 }
 
 function cancelEdit() {
@@ -306,6 +448,7 @@ function cancelEdit() {
   document.getElementById("new-meal-unit").checked = false;
   document.getElementById("new-meal-servings-unit").textContent = "p";
   resetIngredientEditor();
+  resetMealDetailsEditor();
   document.getElementById("freq-field").classList.add("hidden");
   document.getElementById("btn-cancel-edit").classList.add("hidden");
 }
@@ -461,20 +604,210 @@ function renderLibraryStats() {
     ${missingSides.length ? `<div class="mt-2 pt-2 border-t border-stone-200"><button type="button" onclick="addClassicAccompaniments()" class="px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-bold hover:bg-sky-100">🥗 + Ajouter ${missingSides.length} accompagnement(s) classique(s) manquant(s)</button></div>` : ""}`;
 }
 
-// ==================== FICHE RECETTE COMPLÈTE ====================
+// ==================== MODE CUISINE : WAKE LOCK + MINUTEURS CLIQUABLES (V1.1-A) ====================
+async function requestCookingWakeLock() {
+  if (!("wakeLock" in navigator) || !navigator.wakeLock?.request) return false;
+  try {
+    cookingWakeLock = await navigator.wakeLock.request("screen");
+    cookingWakeLock.addEventListener("release", () => { cookingWakeLock = null; });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function releaseCookingWakeLock() {
+  if (cookingWakeLock) {
+    try { await cookingWakeLock.release(); } catch (e) {}
+    cookingWakeLock = null;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && cookingModeActive && activeRecipeMealId) {
+    requestCookingWakeLock();
+  }
+});
+
+async function toggleCookingMode() {
+  cookingModeActive = !cookingModeActive;
+  if (cookingModeActive) {
+    const ok = await requestCookingWakeLock();
+    notify(ok ? "🔆 Mode Cuisine actif : l'écran restera allumé." : "🍳 Mode Cuisine actif (écran allumé non supporté sur ce navigateur).");
+  } else {
+    await releaseCookingWakeLock();
+    notify("🌙 Mode Cuisine désactivé.");
+  }
+  const meal = meals.find(m => String(m.id) === String(activeRecipeMealId));
+  if (meal) renderRecipeModalActions(meal);
+}
+
+function playTimerBeep() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    [0, 0.25, 0.5].forEach(offset => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(880, ctx.currentTime + offset);
+      gain.gain.setValueAtTime(0.25, ctx.currentTime + offset);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.2);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + offset);
+      osc.stop(ctx.currentTime + offset + 0.22);
+    });
+  } catch (e) {}
+}
+
+function formatTimerClock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function startRecipeTimer(seconds, label = "") {
+  const secs = Math.max(1, Math.round(seconds));
+  const id = "t" + (++_timerSeq);
+  activeRecipeTimers.push({
+    id,
+    label: label || formatTimerClock(secs),
+    remaining: secs,
+    paused: false,
+    done: false
+  });
+  if (!recipeTimerInterval) {
+    recipeTimerInterval = setInterval(tickRecipeTimers, 1000);
+  }
+  renderRecipeTimersBar();
+  notify(`⏱️ Minuteur lancé : ${label || formatTimerClock(secs)}`);
+}
+
+function tickRecipeTimers() {
+  if (!activeRecipeTimers.length) {
+    clearInterval(recipeTimerInterval);
+    recipeTimerInterval = null;
+    renderRecipeTimersBar();
+    return;
+  }
+  activeRecipeTimers.forEach(t => {
+    if (t.paused || t.done) return;
+    t.remaining--;
+    if (t.remaining <= 0) {
+      t.remaining = 0;
+      t.done = true;
+      playTimerBeep();
+      notify(`⏰ Minuteur terminé : ${t.label} !`);
+    }
+  });
+  renderRecipeTimersBar();
+}
+
+function toggleRecipeTimerPause(id) {
+  const t = activeRecipeTimers.find(x => x.id === id);
+  if (!t || t.done) return;
+  t.paused = !t.paused;
+  renderRecipeTimersBar();
+}
+
+function addMinuteToTimer(id) {
+  const t = activeRecipeTimers.find(x => x.id === id);
+  if (!t) return;
+  t.remaining += 60;
+  t.done = false;
+  t.paused = false;
+  renderRecipeTimersBar();
+}
+
+function removeRecipeTimer(id) {
+  activeRecipeTimers = activeRecipeTimers.filter(x => x.id !== id);
+  if (!activeRecipeTimers.length && recipeTimerInterval) {
+    clearInterval(recipeTimerInterval);
+    recipeTimerInterval = null;
+  }
+  renderRecipeTimersBar();
+}
+
+function renderRecipeTimersBar() {
+  const bar = document.getElementById("recipe-timers-bar");
+  if (!bar) return;
+  if (!activeRecipeTimers.length) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  bar.innerHTML = `<span class="text-[10px] font-black uppercase text-amber-800 mr-1">⏱️ Minuteurs :</span>` +
+    activeRecipeTimers.map(t => `
+      <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs font-bold ${t.done ? "bg-red-600 text-white border-red-700 animate-pulse" : (t.paused ? "bg-stone-100 text-stone-600 border-stone-300" : "bg-white text-amber-950 border-amber-300 shadow-2xs")}">
+        <span>${escH(t.label)}</span>
+        <span class="font-mono font-black">${t.done ? "FINI !" : formatTimerClock(t.remaining)}</span>
+        ${!t.done ? `<button type="button" onclick="toggleRecipeTimerPause('${t.id}')" title="${t.paused ? "Reprendre" : "Pause"}" class="px-1 hover:opacity-75">${t.paused ? "▶" : "⏸"}</button>` : ""}
+        <button type="button" onclick="addMinuteToTimer('${t.id}')" title="+1 min" class="text-[10px] px-1 rounded bg-amber-100 text-amber-900 hover:bg-amber-200">+1m</button>
+        <button type="button" onclick="removeRecipeTimer('${t.id}')" title="Fermer" class="px-0.5 hover:text-red-500">✕</button>
+      </div>`).join("");
+}
+
+// Transforme les durées détectées ("20 min", "1 h 30", "15-20 minutes", "30 sec", "00:25") en boutons minuteurs cliquables
+function formatStepWithTimers(rawText) {
+  const safe = escH(rawText || "");
+  const timerRe = /(\b\d+\s*(?:h|heures?)(?:\s*\d+(?:\s*(?:min(?:ute)?s?|mn))?)?|\b\d+(?:\s*[-–à]\s*\d+)?\s*(?:min(?:ute)?s?|mn)(?:\s*\d+\s*(?:sec(?:onde)?s?|s)\b)?|\b\d+(?:\s*[-–à]\s*\d+)?\s*(?:sec(?:onde)?s?)\b|\b00:\d{2}\b)/gi;
+
+  return safe.replace(timerRe, match => {
+    const low = match.toLowerCase().trim();
+    let totalSec = 0;
+
+    // Format Cookeo "00:25" -> 25 min
+    const cookeoM = low.match(/^00:(\d{2})$/);
+    if (cookeoM) {
+      totalSec = parseInt(cookeoM[1], 10) * 60;
+    } else {
+      const hM = low.match(/^(\d+)\s*(?:h|heures?)(?:\s*(\d+))?/);
+      if (hM) {
+        totalSec = parseInt(hM[1], 10) * 3600 + (hM[2] ? parseInt(hM[2], 10) * 60 : 0);
+      } else {
+        const mM = low.match(/^(\d+)(?:\s*[-–à]\s*(\d+))?\s*(?:min|mn)(?:\s*(\d+))?/);
+        if (mM) {
+          const mins = mM[2] ? parseInt(mM[2], 10) : parseInt(mM[1], 10);
+          totalSec = mins * 60 + (mM[3] ? parseInt(mM[3], 10) : 0);
+        } else {
+          const sM = low.match(/^(\d+)(?:\s*[-–à]\s*(\d+))?\s*sec/);
+          if (sM) totalSec = sM[2] ? parseInt(sM[2], 10) : parseInt(sM[1], 10);
+        }
+      }
+    }
+
+    if (totalSec <= 0 || totalSec > 12 * 3600) return match;
+    const cleanLbl = match.replace(/\s+/g, " ").trim();
+    return `<button type="button" onclick="event.stopPropagation(); startRecipeTimer(${totalSec}, '${escA(cleanLbl)}')" title="Lancer un minuteur de ${escH(cleanLbl)}" class="inline-flex items-center gap-0.5 px-1.5 py-0.2 mx-0.5 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-extrabold text-xs align-baseline no-print-btn">⏱️ ${match}</button>`;
+  });
+}
+
+// ==================== FICHE RECETTE COMPLÈTE (MODE CUISINE + IA #5) ====================
 async function openRecipeModal(mealId, customServings = null) {
   const meal = meals.find(m => String(m.id) === String(mealId));
   if (!meal) return;
+  if (String(activeRecipeMealId) !== String(meal.id)) {
+    recipeCheckedIngs = {};
+    recipeCheckedSteps = {};
+    window._lastAiRecipeAdaptation = null;
+  }
   activeRecipeMealId = meal.id;
   activeRecipeServings = customServings || meal.servings || defaultGuests || 5;
   activeRecipeDetail = null;
 
   const modal = document.getElementById("recipe-modal");
   modal.classList.remove("hidden");
+  renderRecipeTimersBar();
   renderRecipeModalContent(meal, null, true);
 
   activeRecipeDetail = await fetchRecipeDetail(meal);
-  if (activeRecipeMealId === meal.id) {
+  if (String(activeRecipeMealId) === String(meal.id)) {
     renderRecipeModalContent(meal, activeRecipeDetail, false);
   }
 }
@@ -482,6 +815,8 @@ async function openRecipeModal(mealId, customServings = null) {
 function closeRecipeModal() {
   document.getElementById("recipe-modal")?.classList.add("hidden");
   document.body.classList.remove("printing-recipe");
+  releaseCookingWakeLock();
+  cookingModeActive = false;
   activeRecipeMealId = null;
   activeRecipeDetail = null;
 }
@@ -491,6 +826,25 @@ function adjustRecipeModalServings(delta) {
   if (!meal) return;
   activeRecipeServings = Math.max(1, Math.min(50, activeRecipeServings + delta));
   renderRecipeModalContent(meal, activeRecipeDetail, false);
+}
+
+function toggleRecipeIngCheck(idx) {
+  recipeCheckedIngs[idx] = !recipeCheckedIngs[idx];
+  const li = document.getElementById(`rec-ing-item-${idx}`);
+  const txt = document.getElementById(`rec-ing-text-${idx}`);
+  if (li) li.classList.toggle("opacity-45", !!recipeCheckedIngs[idx]);
+  if (txt) txt.classList.toggle("line-through", !!recipeCheckedIngs[idx]);
+}
+
+function toggleRecipeStepCheck(idx) {
+  recipeCheckedSteps[idx] = !recipeCheckedSteps[idx];
+  const box = document.getElementById(`rec-step-item-${idx}`);
+  const txt = document.getElementById(`rec-step-text-${idx}`);
+  if (box) {
+    box.classList.toggle("opacity-50", !!recipeCheckedSteps[idx]);
+    box.classList.toggle("bg-emerald-50/50", !!recipeCheckedSteps[idx]);
+  }
+  if (txt) txt.classList.toggle("line-through", !!recipeCheckedSteps[idx]);
 }
 
 function printRecipeModal() {
@@ -515,16 +869,21 @@ function addActiveRecipeToShopping() {
   notify(`🛒 Ingrédients de « ${meal.name} » ajoutés aux courses.`);
 }
 
-function renderRecipeModalContent(meal, detail, loading) {
+function renderRecipeModalActions(meal) {
   const actionsEl = document.getElementById("recipe-modal-actions");
-  const bodyEl = document.getElementById("recipe-modal-body");
-  if (!actionsEl || !bodyEl) return;
-
+  if (!actionsEl) return;
   actionsEl.innerHTML = `
+    <button onclick="toggleCookingMode()" class="px-3 py-1.5 rounded-xl border text-xs font-bold transition ${cookingModeActive ? "bg-amber-500 text-white border-amber-600 shadow-xs" : "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"}" title="Garde l'écran allumé pendant que vous cuisinez">${cookingModeActive ? "🔆 Écran allumé (ON)" : "🍳 Mode Cuisine"}</button>
     <button onclick="closeRecipeModal(); startEdit('${meal.id}')" class="px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-xs font-bold text-stone-700 hover:bg-stone-100"><i class="fas fa-pen mr-1"></i>Modifier</button>
-    <button onclick="addActiveRecipeToShopping()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"><i class="fas fa-cart-plus mr-1"></i>Ajouter aux courses</button>
+    <button onclick="addActiveRecipeToShopping()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"><i class="fas fa-cart-plus mr-1"></i>Courses</button>
     <button onclick="printRecipeModal()" class="px-3 py-1.5 rounded-xl bg-stone-800 text-white text-xs font-bold hover:bg-stone-700"><i class="fas fa-print mr-1"></i>Imprimer</button>
   `;
+}
+
+function renderRecipeModalContent(meal, detail, loading) {
+  const bodyEl = document.getElementById("recipe-modal-body");
+  if (!bodyEl) return;
+  renderRecipeModalActions(meal);
 
   const photo = getMealPhoto(meal);
   const baseServings = meal.servings || 5;
@@ -544,6 +903,8 @@ function renderRecipeModalContent(meal, detail, loading) {
     const val = Math.round((parseFloat(q) || 0) * ratio * 100) / 100;
     return val === 0 ? "" : String(val).replace(".", ",");
   };
+
+  const targetApps = ["TM7", "Cookeo", "Four", "Poêle"];
 
   bodyEl.innerHTML = `
     <div class="flex flex-col sm:flex-row gap-5 items-start">
@@ -566,15 +927,36 @@ function renderRecipeModalContent(meal, detail, loading) {
           ${cookTime ? `<div><span class="text-stone-400 font-semibold w-36 inline-block">Temps de cuisson</span><span class="font-bold text-stone-700">${escH(cookTime)}</span></div>` : ""}
           ${lastMadeStr ? `<div><span class="text-stone-400 font-semibold w-36 inline-block">Dernier repas</span><span class="font-bold text-stone-700">${escH(lastMadeStr)}</span></div>` : ""}
         </div>
+
+        <!-- Barre IA #5 : Adapter pour un autre appareil -->
+        <div class="flex flex-wrap items-center gap-1.5 pt-2 no-print">
+          <span class="text-[10px] font-black uppercase text-fuchsia-700">🤖 Adapter pour :</span>
+          ${targetApps.map(appName => `<button type="button" onclick="aiConvertRecipeAppliance('${appName}')" class="px-2 py-1 rounded-lg text-[11px] font-bold border ${meal.app === appName ? "bg-stone-100 text-stone-400 border-stone-200" : "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200 hover:bg-fuchsia-100"}">${appName}</button>`).join("")}
+        </div>
       </div>
     </div>
+
+    <!-- Panneau résultat IA #5 (substitutions ou adaptation appareil) -->
+    <div id="recipe-ai-panel" class="hidden bg-fuchsia-50/70 border border-fuchsia-200 rounded-xl p-3 space-y-2 no-print"></div>
 
     <div class="grid grid-cols-1 md:grid-cols-12 gap-6 pt-3 border-t border-stone-100">
       <div class="md:col-span-5 space-y-5">
         <div>
-          <h3 class="text-sm font-extrabold text-orange-600 uppercase tracking-wide mb-2">Ingrédients</h3>
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="text-sm font-extrabold text-orange-600 uppercase tracking-wide">Ingrédients</h3>
+            <span class="text-[10px] text-stone-400 no-print">Cochez • 🔄 = remplacer (IA)</span>
+          </div>
           ${(meal.ingredients || []).length ? `<ul class="space-y-1.5 text-sm text-stone-800">
-            ${meal.ingredients.map(ing => `<li class="leading-snug"><strong class="text-stone-900">${escH(fmtScaledQty(ing.qty))} ${escH(ing.unit)}</strong> ${escH(ing.name)}</li>`).join("")}
+            ${meal.ingredients.map((ing, idx) => {
+              const chk = !!recipeCheckedIngs[idx];
+              return `<li id="rec-ing-item-${idx}" class="flex items-start justify-between gap-2 leading-snug ${chk ? "opacity-45" : ""}">
+                <label class="flex items-start gap-2 cursor-pointer flex-1 min-w-0">
+                  <input type="checkbox" ${chk ? "checked" : ""} onchange="toggleRecipeIngCheck(${idx})" class="mt-1 w-4 h-4 accent-emerald-600 rounded shrink-0 no-print">
+                  <span id="rec-ing-text-${idx}" class="${chk ? "line-through" : ""}"><strong class="text-stone-900">${escH(fmtScaledQty(ing.qty))} ${escH(ing.unit)}</strong> ${escH(ing.name)}</span>
+                </label>
+                <button type="button" onclick="aiSubstituteIngredient(${idx})" title="Remplacer « ${escH(ing.name)} » (IA + Stock)" class="px-1.5 py-0.5 rounded-lg bg-fuchsia-50 border border-fuchsia-200 text-[11px] hover:bg-fuchsia-100 shrink-0 no-print">🔄</button>
+              </li>`;
+            }).join("")}
           </ul>` : '<p class="text-xs text-stone-400 italic">Aucun ingrédient saisi.</p>'}
         </div>
 
@@ -593,18 +975,30 @@ function renderRecipeModalContent(meal, detail, loading) {
 
       <div class="md:col-span-7 space-y-4">
         <div>
-          <h3 class="text-sm font-extrabold text-orange-600 uppercase tracking-wide mb-2">Préparation</h3>
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="text-sm font-extrabold text-orange-600 uppercase tracking-wide">Préparation</h3>
+            ${directions.length ? '<span class="text-[10px] text-stone-400 no-print">Cliquez sur une étape pour barrer • ⏱️ = minuteur</span>' : ""}
+          </div>
           ${loading
             ? '<p class="text-xs text-stone-400"><i class="fas fa-spinner fa-spin mr-1"></i>Chargement de la préparation…</p>'
             : (directions.length
-              ? `<div class="space-y-3 text-sm text-stone-700 leading-relaxed">${directions.map(step => `<p>${escH(step)}</p>`).join("")}</div>`
-              : '<p class="text-xs text-stone-400 italic">Aucune étape de préparation enregistrée.</p>')}
+              ? `<div class="space-y-2.5 text-sm text-stone-700 leading-relaxed">${directions.map((step, idx) => {
+                  const chk = !!recipeCheckedSteps[idx];
+                  return `<div id="rec-step-item-${idx}" onclick="toggleRecipeStepCheck(${idx})" class="flex items-start gap-2.5 p-2 rounded-xl border border-stone-100 hover:border-orange-200 cursor-pointer transition ${chk ? "opacity-50 bg-emerald-50/50" : "bg-stone-50/40"}">
+                    <input type="checkbox" ${chk ? "checked" : ""} onclick="event.stopPropagation()" onchange="toggleRecipeStepCheck(${idx})" class="mt-1 w-4 h-4 accent-emerald-600 rounded shrink-0 no-print">
+                    <p id="rec-step-text-${idx}" class="flex-1 ${chk ? "line-through" : ""}">${formatStepWithTimers(step)}</p>
+                  </div>`;
+                }).join("")}</div>`
+              : `<div class="bg-stone-50 border border-stone-200 rounded-xl p-3 space-y-2">
+                  <p class="text-xs text-stone-500 italic">Aucune étape de préparation enregistrée pour ce plat.</p>
+                  <button type="button" onclick="closeRecipeModal(); startEdit('${meal.id}'); setTimeout(() => toggleMealDetailsEditor(true), 120);" class="text-xs font-bold text-orange-600 hover:underline no-print">+ Ajouter des étapes de préparation</button>
+                </div>`)}
         </div>
 
         ${notes.length ? `
           <div class="bg-amber-50/70 border border-amber-200 rounded-xl p-3 space-y-1.5">
             <h3 class="text-xs font-extrabold text-amber-800 uppercase tracking-wide">Notes</h3>
-            <div class="space-y-1 text-xs text-amber-950">${notes.map(n => `<p>${escH(n)}</p>`).join("")}</div>
+            <div class="space-y-1 text-xs text-amber-950">${notes.map(n => `<p>${formatStepWithTimers(n)}</p>`).join("")}</div>
           </div>` : ""}
       </div>
     </div>

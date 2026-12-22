@@ -4,6 +4,7 @@ let _aiSortAffShown = [];
 let _aiSortFusShown = [];
 let _aiSortStockShown = [];
 window.lastPhotoResults = null;
+window._lastAiRecipeAdaptation = null;
 
 function getGeminiKey() { return safeStorage.getItem("g1_geminiKey") || ""; }
 
@@ -381,4 +382,255 @@ function applyPhotoResults() {
   stockPhotoPanelOpen = false;
   renderStockAll();
   notify(`🤖 Stock mis à jour : ${added} ajouté(s), ${updated} DLC complétée(s).`);
+}
+
+// ==================== V1.1-A : IMPORT RECETTE PAR PHOTO / CAPTURE D'ÉCRAN ====================
+function importRecipeFromPhoto(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  ev.target.value = "";
+  if (!getGeminiKey()) {
+    notify("Configurez d'abord votre clé API Gemini dans Réglages.");
+    switchTab("settings");
+    return;
+  }
+
+  const st = document.getElementById("meal-photo-import-status");
+  if (st) {
+    st.classList.remove("hidden");
+    st.innerHTML = '<i class="fas fa-spinner fa-spin mr-1.5"></i> Lecture de la recette sur la photo…';
+  }
+
+  compressImageFile(file, 1280, async b64 => {
+    const prompt = `Extrais la recette de cuisine visible sur cette photo (page de livre ou capture d'écran) en français.
+Renvoie STRICTEMENT ce JSON :
+{
+  "nom": "Titre du plat",
+  "course": "Plat principal",
+  "type": "Divers",
+  "app": "Classique",
+  "portions": 4,
+  "prepTime": "15 mins",
+  "cookTime": "30 mins",
+  "source": "",
+  "ingredients": [{"name": "Pommes de terre", "qty": 600, "unit": "g"}],
+  "directions": ["1. ...", "2. ..."],
+  "notes": []
+}
+Règles strictes :
+- course = un de : ${MEAL_COURSES.join(", ")}
+- type = un de : Nouveauté, Bœuf, Viande, Volaille, Poisson, Pâtes, Légumes, Divers
+- app = un de : TM7, Cookeo, Four, Poêle, Classique
+- unit = un de : g, kg, ml, cl, L, pièce(s), gousse(s), tranche(s), branche(s), brin(s), boîte(s), sachet(s), paquet(s), pot(s), cube(s), c. à s., c. à c., pincée(s)
+- Conserve les noms exacts d'ingrédients en français (ex: "Oignon rouge", pas juste "Oignon").`;
+
+    try {
+      const txt = await callGemini([
+        { text: prompt },
+        { inline_data: { mime_type: "image/jpeg", data: b64 } }
+      ]);
+      const j = parseAiJson(txt);
+
+      const validTypes = ["Nouveauté", "Bœuf", "Viande", "Volaille", "Poisson", "Pâtes", "Légumes", "Divers"];
+      const validApps = ["TM7", "Cookeo", "Four", "Poêle", "Classique"];
+
+      const nameEl = document.getElementById("new-meal-name");
+      if (nameEl && j.nom) nameEl.value = String(j.nom).trim();
+      const courseEl = document.getElementById("new-meal-course");
+      if (courseEl && MEAL_COURSES.includes(j.course)) courseEl.value = j.course;
+      const typeEl = document.getElementById("new-meal-type");
+      if (typeEl && validTypes.includes(j.type)) typeEl.value = j.type;
+      const appEl = document.getElementById("new-meal-app");
+      if (appEl && validApps.includes(j.app)) appEl.value = j.app;
+      const servEl = document.getElementById("new-meal-servings");
+      if (servEl && parseInt(j.portions, 10) > 0) servEl.value = parseInt(j.portions, 10);
+
+      const isUnit = detectUnitRecipeName(j.nom || "");
+      const unitCb = document.getElementById("new-meal-unit");
+      if (unitCb) {
+        unitCb.checked = isUnit;
+        document.getElementById("new-meal-servings-unit").textContent = isUnit ? "🥧" : "p";
+      }
+
+      const ings = Array.isArray(j.ingredients)
+        ? j.ingredients.filter(x => x && x.name).map(x => ({
+            name: String(x.name).trim(),
+            qty: parseFloat(x.qty) || 1,
+            unit: String(x.unit || "pièce(s)").trim()
+          }))
+        : [];
+      resetIngredientEditor(ings);
+
+      const prepEl = document.getElementById("new-meal-prep");
+      const cookEl = document.getElementById("new-meal-cook");
+      const srcEl = document.getElementById("new-meal-source");
+      const dirEl = document.getElementById("new-meal-directions");
+      const notesEl = document.getElementById("new-meal-notes");
+      if (prepEl) prepEl.value = j.prepTime || "";
+      if (cookEl) cookEl.value = j.cookTime || "";
+      if (srcEl) srcEl.value = j.source || "";
+      if (dirEl) dirEl.value = Array.isArray(j.directions) ? j.directions.join("\n") : "";
+      if (notesEl) notesEl.value = Array.isArray(j.notes) ? j.notes.join("\n") : "";
+
+      if (typeof toggleMealDetailsEditor === "function") toggleMealDetailsEditor(true);
+
+      if (st) st.textContent = `✅ Recette extraite (${ings.length} ingr.). Vérifiez les champs puis cliquez sur « Enregistrer le plat ».`;
+      notify("📸 Recette pré-remplie par l'IA — vérifiez puis enregistrez.");
+    } catch (e) {
+      if (st) st.textContent = `❌ Erreur : ${e.message}`;
+      notify("🤖 Impossible d'extraire la recette : " + e.message);
+    }
+  });
+}
+
+// ==================== V1.1-A (IA #5) : SUBSTITUTION & CONVERSION DANS LA FICHE RECETTE ====================
+function closeRecipeAiPanel() {
+  window._lastAiRecipeAdaptation = null;
+  const panel = document.getElementById("recipe-ai-panel");
+  if (panel) { panel.classList.add("hidden"); panel.innerHTML = ""; }
+}
+
+async function aiSubstituteIngredient(ingIdx) {
+  if (!getGeminiKey()) {
+    notify("Configurez d'abord votre clé API Gemini dans Réglages.");
+    return;
+  }
+  const meal = meals.find(m => String(m.id) === String(activeRecipeMealId));
+  const ing = meal?.ingredients?.[ingIdx];
+  if (!meal || !ing) return;
+
+  const panel = document.getElementById("recipe-ai-panel");
+  if (!panel) return;
+  panel.classList.remove("hidden");
+  panel.innerHTML = `<div class="text-xs text-fuchsia-700 font-bold"><i class="fas fa-spinner fa-spin mr-1.5"></i> Recherche d'un remplacement pour « ${escH(ing.name)} » en vérifiant votre stock…</div>`;
+  panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  const ratio = activeRecipeServings / (meal.servings || 5);
+  const scaledQty = Math.round((parseFloat(ing.qty) || 1) * ratio * 100) / 100;
+  const otherIngs = (meal.ingredients || []).map(x => `${x.qty} ${x.unit} ${x.name}`).join(", ");
+  const stockLines = stock.slice(0, 120).map(s => `${s.name} (${fmtStockQty(s)})`).join(", ") || "stock vide";
+
+  const prompt = `Recette : "${meal.name}" (appareil : ${meal.app || "Classique"}).
+Ingrédient manquant à remplacer : ${scaledQty} ${ing.unit} de ${ing.name}.
+Autres ingrédients de la recette : ${otherIngs}.
+Stock actuellement disponible à la maison : ${stockLines}.
+
+Propose 2 à 3 remplacements culinaires réalistes en français. Priorise ce qui est déjà dans le stock de la maison s'il y a un bon substitut, sinon propose les meilleurs équivalents classiques.
+Réponds STRICTEMENT en JSON :
+{"substitutions":[{"remplacement":"...","quantite":"...","en_stock":true,"conseil":"..."}]}`;
+
+  try {
+    const txt = await callGemini([{ text: prompt }]);
+    const j = parseAiJson(txt);
+    const subs = Array.isArray(j.substitutions) ? j.substitutions : [];
+    if (!subs.length) throw new Error("Aucune suggestion trouvée.");
+
+    panel.innerHTML = `
+      <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-fuchsia-200">
+        <span class="text-xs font-black text-fuchsia-800">🔄 Remplacer « ${escH(ing.name)} » (${escH(String(scaledQty).replace(".", ","))} ${escH(ing.unit)})</span>
+        <button type="button" onclick="closeRecipeAiPanel()" class="text-xs font-bold text-stone-400 hover:text-stone-700">✕</button>
+      </div>
+      <div class="space-y-1.5 pt-1">
+        ${subs.map(s => `
+          <div class="bg-white rounded-xl border ${s.en_stock ? "border-cyan-300" : "border-stone-200"} p-2.5 text-xs space-y-0.5">
+            <div class="flex flex-wrap items-center gap-1.5 font-extrabold text-stone-900">
+              <span>${escH(s.remplacement)}</span>
+              ${s.quantite ? `<span class="text-orange-600">(${escH(s.quantite)})</span>` : ""}
+              ${s.en_stock ? `<span class="px-1.5 py-0.5 rounded-full bg-cyan-100 text-cyan-800 text-[10px] font-black">🧊 En stock</span>` : ""}
+            </div>
+            ${s.conseil ? `<div class="text-[11px] text-stone-600">${escH(s.conseil)}</div>` : ""}
+          </div>`).join("")}
+      </div>`;
+  } catch (e) {
+    panel.innerHTML = `<div class="flex items-center justify-between text-xs text-red-600"><span>❌ ${escH(e.message)}</span><button type="button" onclick="closeRecipeAiPanel()" class="font-bold">✕</button></div>`;
+  }
+}
+
+async function aiConvertRecipeAppliance(targetApp) {
+  if (!targetApp) return;
+  if (!getGeminiKey()) {
+    notify("Configurez d'abord votre clé API Gemini dans Réglages.");
+    return;
+  }
+  const meal = meals.find(m => String(m.id) === String(activeRecipeMealId));
+  if (!meal) return;
+
+  const panel = document.getElementById("recipe-ai-panel");
+  if (!panel) return;
+  panel.classList.remove("hidden");
+  panel.innerHTML = `<div class="text-xs text-fuchsia-700 font-bold"><i class="fas fa-spinner fa-spin mr-1.5"></i> Adaptation de « ${escH(meal.name)} » pour <strong>${escH(targetApp)}</strong>…</div>`;
+  panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  const ratio = activeRecipeServings / (meal.servings || 5);
+  const ingsList = (meal.ingredients || []).map(i => `${Math.round((parseFloat(i.qty) || 1) * ratio * 100) / 100} ${i.unit} ${i.name}`).join("\n");
+  const curDirs = (activeRecipeDetail?.directions || []).join("\n") || "(aucune étape enregistrée, génère des étapes claires à partir des ingrédients)";
+
+  const prompt = `Adapte cette recette pour une cuisson avec : ${targetApp} (pour ${activeRecipeServings} portions).
+Plat : "${meal.name}" (appareil d'origine : ${meal.app || "Classique"}).
+Ingrédients :
+${ingsList}
+Étapes d'origine :
+${curDirs}
+
+Consignes :
+- Si ${targetApp} est "TM7" (Thermomix) : précise les durées, températures (°C ou Varoma), sens inverse si nécessaire et vitesses.
+- Si ${targetApp} est "Cookeo" : précise les modes (Dorer, Cuisson sous pression, Maintien au chaud) et les temps exacts.
+- Sois concis, pratique et directement exécutable en cuisine.
+Réponds STRICTEMENT en JSON :
+{"appareil":"${targetApp}","resume":"...","etapes":["1. ...","2. ..."],"astuce":"..."}`;
+
+  try {
+    const txt = await callGemini([{ text: prompt }]);
+    const j = parseAiJson(txt);
+    const steps = Array.isArray(j.etapes) ? j.etapes : [];
+    if (!steps.length) throw new Error("Aucune étape générée.");
+
+    window._lastAiRecipeAdaptation = {
+      appareil: j.appareil || targetApp,
+      resume: j.resume || "",
+      etapes: steps,
+      astuce: j.astuce || ""
+    };
+
+    const fmtStep = typeof formatStepWithTimers === "function" ? formatStepWithTimers : escH;
+    panel.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-fuchsia-200">
+        <span class="text-xs font-black text-fuchsia-800">⚙️ Adaptation ${escH(targetApp)} (sans modifier l'original)</span>
+        <div class="flex items-center gap-1.5">
+          <button type="button" onclick="saveAiAdaptationToNotes()" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700">💾 Sauver dans les notes</button>
+          <button type="button" onclick="closeRecipeAiPanel()" class="text-xs font-bold text-stone-400 hover:text-stone-700 px-1">✕</button>
+        </div>
+      </div>
+      ${j.resume ? `<p class="text-[11px] text-fuchsia-900 font-semibold">${escH(j.resume)}</p>` : ""}
+      <div class="space-y-2 text-xs text-stone-800 leading-relaxed bg-white rounded-xl border border-fuchsia-100 p-3">
+        ${steps.map(s => `<p>${fmtStep(s)}</p>`).join("")}
+      </div>
+      ${j.astuce ? `<p class="text-[11px] text-stone-600 italic">💡 ${escH(j.astuce)}</p>` : ""}`;
+  } catch (e) {
+    panel.innerHTML = `<div class="flex items-center justify-between text-xs text-red-600"><span>❌ ${escH(e.message)}</span><button type="button" onclick="closeRecipeAiPanel()" class="font-bold">✕</button></div>`;
+  }
+}
+
+async function saveAiAdaptationToNotes() {
+  const ad = window._lastAiRecipeAdaptation;
+  const meal = meals.find(m => String(m.id) === String(activeRecipeMealId));
+  if (!ad || !meal) return;
+
+  const docKey = safeDocId(meal.detailKey || meal.rkId || normalizeTitleKey(meal.name));
+  if (!meal.detailKey) {
+    meal.detailKey = docKey;
+    saveMeals();
+  }
+  const baseDetail = activeRecipeDetail ? { ...activeRecipeDetail } : { name: meal.name, directions: [], notes: [] };
+  const existingNotes = Array.isArray(baseDetail.notes) ? [...baseDetail.notes] : [];
+  existingNotes.push(`— Adaptation ${ad.appareil} (IA) —`);
+  ad.etapes.forEach(s => existingNotes.push(s));
+  if (ad.astuce) existingNotes.push(`Astuce : ${ad.astuce}`);
+  baseDetail.notes = existingNotes;
+
+  await saveRecipeDetail(docKey, baseDetail);
+  activeRecipeDetail = baseDetail;
+  window._lastAiRecipeAdaptation = null;
+  renderRecipeModalContent(meal, activeRecipeDetail, false);
+  notify(`💾 Adaptation ${ad.appareil} enregistrée dans les notes de la recette.`);
 }
