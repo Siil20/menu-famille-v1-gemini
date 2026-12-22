@@ -7,6 +7,8 @@ window.lastPhotoResults = null;
 window._lastAiRecipeAdaptation = null;
 window._lastAiErrors = [];
 window._lastAiDurationMs = 0;
+window._discoveredModelsCache = null;
+window._discoveredModelsAt = 0;
 
 const GEMINI_MODELS_ORDER = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"];
 
@@ -21,6 +23,8 @@ function saveGeminiKey() {
   safeStorage.setItem("g1_geminiKey", v);
   safeStorage.removeItem("g1_geminiModel");
   _preferredModel = "";
+  window._discoveredModelsCache = null;
+  window._discoveredModelsAt = 0;
   updateAiStatus();
   const st = document.getElementById("ai-test-status");
   if (st) st.textContent = "Clé enregistrée. Cliquez sur « Tester » pour vérifier.";
@@ -50,92 +54,192 @@ async function fetchWithTimeout(url, options, timeoutMs) {
   }
 }
 
-async function callGemini(parts) {
+function rankDiscoveredModel(name) {
+  const n = name.toLowerCase();
+  if (n.includes("flash-lite")) return 1;
+  if (n.includes("flash") && !n.includes("latest")) return 2;
+  if (n.includes("pro") && !n.includes("latest")) return 3;
+  if (n.includes("latest")) return 4;
+  return 5;
+}
+
+async function discoverGeminiModels(key, forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && Array.isArray(window._discoveredModelsCache) && (now - window._discoveredModelsAt) < 10 * 60 * 1000) {
+    return window._discoveredModelsCache;
+  }
+  const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}&pageSize=100`;
+  const resp = await fetchWithTimeout(url, { method: "GET" }, 8000);
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    const msg = err?.error?.message || `HTTP ${resp.status}`;
+    if (resp.status === 401 || resp.status === 403 || /api[_ ]?key/i.test(msg)) {
+      throw new Error(`Clé API refusée (${resp.status}) : ${msg}`);
+    }
+    throw new Error(`Liste des modèles indisponible (${resp.status}) : ${msg}`);
+  }
+  const data = await resp.json();
+  const excludeRe = /(embedding|imagen|veo|tts|audio|live|aqa|robotics|computer-use|deep-research|nano-banana|whisper|transcribe|lyria|gemma|medgemma|bison|gecko|learnlm|preview-tts|exp-)/i;
+  const legacySkipRe = /^(gemini-1\.|gemini-2\.0-flash$|gemini-2\.5-flash$)/i;
+
+  const list = (Array.isArray(data?.models) ? data.models : [])
+    .filter(m => m && m.name && Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+    .map(m => String(m.name).replace(/^models\//, "").trim())
+    .filter(name => /^gemini-/i.test(name) && !excludeRe.test(name) && !legacySkipRe.test(name));
+
+  const unique = [...new Set(list)].sort((a, b) => {
+    const ra = rankDiscoveredModel(a), rb = rankDiscoveredModel(b);
+    if (ra !== rb) return ra - rb;
+    return b.localeCompare(a); // versions plus récentes en premier
+  });
+
+  window._discoveredModelsCache = unique;
+  window._discoveredModelsAt = now;
+  return unique;
+}
+
+async function tryOneGeminiModel(model, parts, key, hasMedia, timeoutMs, errors) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
+  const configs = hasMedia
+    ? [
+        { temperature: 0.1, response_mime_type: "application/json", maxOutputTokens: 8192 },
+        { temperature: 0.1, response_mime_type: "application/json" },
+        { temperature: 0.1 }
+      ]
+    : [
+        { temperature: 0.1, response_mime_type: "application/json" },
+        { temperature: 0.1 }
+      ];
+
+  for (let ci = 0; ci < configs.length; ci++) {
+    const t0 = performance.now();
+    try {
+      const resp = await fetchWithTimeout(
+        url,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig: configs[ci]
+          })
+        },
+        timeoutMs
+      );
+
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        const msg = err?.error?.message || `HTTP ${resp.status}`;
+        errors.push(`${model} (${resp.status}) : ${msg}`);
+
+        if (resp.status === 401 || resp.status === 403 || /api[_ ]?key/i.test(msg)) {
+          throw new Error(`Clé API refusée (${resp.status}) : ${msg}`);
+        }
+        if (resp.status === 400 && ci < configs.length - 1) continue;
+        return { ok: false, transient: resp.status === 503 || resp.status === 429 };
+      }
+
+      const data = await resp.json();
+      const candidate = data?.candidates?.[0];
+      const txt = (candidate?.content?.parts || [])
+        .filter(p => !p.thought && typeof p.text === "string")
+        .map(p => p.text)
+        .join("");
+
+      if (txt) {
+        if (candidate?.finishReason === "MAX_TOKENS") {
+          errors.push(`${model} : réponse tronquée (MAX_TOKENS)`);
+          if (ci === 0 && hasMedia) return { ok: false, transient: false };
+        }
+        return { ok: true, text: txt, durationMs: Math.round(performance.now() - t0) };
+      }
+      errors.push(`${model} : réponse vide`);
+      return { ok: false, transient: false };
+    } catch (e) {
+      if (/Clé API refusée/i.test(e.message)) throw e;
+      if (e.name === "AbortError") {
+        errors.push(`${model} : délai dépassé (> ${Math.round(timeoutMs / 1000)} s)`);
+        return { ok: false, transient: true };
+      }
+      errors.push(`${model} : ${e.message}`);
+      return { ok: false, transient: false };
+    }
+  }
+  return { ok: false, transient: false };
+}
+
+async function callGemini(parts, opts = {}) {
   const key = getGeminiKey();
   if (!key) throw new Error("Clé API manquante (Réglages → Assistant IA).");
 
   const hasMedia = Array.isArray(parts) && parts.some(p => p && p.inline_data);
-  // 60 s pour photo/PDF (ticket complet parfois > 100 lignes), 10 s pour texte simple
-  const timeoutMs = hasMedia ? 60000 : 10000;
+  const timeoutMs = opts.timeoutMs || (hasMedia ? 60000 : 12000);
+  const onStatus = typeof opts.onStatus === "function" ? opts.onStatus : null;
 
-  const ordered = (_preferredModel && GEMINI_MODELS_ORDER.includes(_preferredModel))
+  const baseOrder = (_preferredModel && GEMINI_MODELS_ORDER.includes(_preferredModel))
     ? [_preferredModel, ...GEMINI_MODELS_ORDER.filter(m => m !== _preferredModel)]
     : [...GEMINI_MODELS_ORDER];
 
   const errors = [];
   window._lastAiErrors = errors;
+  let sawTransient = false;
+  const tried = new Set();
 
-  for (const model of ordered) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
-    const configs = hasMedia
-      ? [
-          { temperature: 0.1, response_mime_type: "application/json", maxOutputTokens: 8192 },
-          { temperature: 0.1, response_mime_type: "application/json" },
-          { temperature: 0.1 }
-        ]
-      : [
-          { temperature: 0.1, response_mime_type: "application/json" },
-          { temperature: 0.1 }
-        ];
+  // Passe 1 : les 3 modèles prioritaires
+  for (const model of baseOrder) {
+    tried.add(model);
+    if (onStatus) onStatus(`Analyse via ${model}…`);
+    const res = await tryOneGeminiModel(model, parts, key, hasMedia, timeoutMs, errors);
+    if (res.ok) {
+      window._lastAiDurationMs = res.durationMs;
+      _preferredModel = model;
+      safeStorage.setItem("g1_geminiModel", model);
+      return res.text;
+    }
+    if (res.transient) sawTransient = true;
+  }
 
-    for (let ci = 0; ci < configs.length; ci++) {
-      const t0 = performance.now();
-      try {
-        const resp = await fetchWithTimeout(
-          url,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ parts }],
-              generationConfig: configs[ci]
-            })
-          },
-          timeoutMs
-        );
+  // Passe de découverte : interroge les autres modèles réellement ouverts sur cette clé API
+  let discovered = [];
+  try {
+    if (onStatus) onStatus("Modèles principaux saturés — recherche d'autres modèles disponibles sur votre clé…");
+    discovered = await discoverGeminiModels(key);
+  } catch (e) {
+    if (/Clé API refusée/i.test(e.message)) throw e;
+    errors.push(e.message);
+  }
 
-        if (!resp.ok) {
-          const err = await resp.json().catch(() => ({}));
-          const msg = err?.error?.message || `HTTP ${resp.status}`;
-          errors.push(`${model} (${resp.status}) : ${msg}`);
+  const extras = discovered.filter(m => !tried.has(m)).slice(0, 6);
+  for (const model of extras) {
+    tried.add(model);
+    if (onStatus) onStatus(`Essai sur le modèle de secours ${model}…`);
+    const res = await tryOneGeminiModel(model, parts, key, hasMedia, timeoutMs, errors);
+    if (res.ok) {
+      window._lastAiDurationMs = res.durationMs;
+      _preferredModel = model;
+      safeStorage.setItem("g1_geminiModel", model);
+      return res.text;
+    }
+    if (res.transient) sawTransient = true;
+  }
 
-          if (resp.status === 401 || resp.status === 403 || /api[_ ]?key/i.test(msg)) {
-            throw new Error(`Clé API refusée (${resp.status}) : ${msg}`);
-          }
-          if (resp.status === 400 && ci < configs.length - 1) continue;
-          break;
-        }
-
-        const data = await resp.json();
-        const candidate = data?.candidates?.[0];
-        const txt = (candidate?.content?.parts || [])
-          .filter(p => !p.thought && typeof p.text === "string")
-          .map(p => p.text)
-          .join("");
-
-        if (txt) {
-          if (candidate?.finishReason === "MAX_TOKENS") {
-            errors.push(`${model} : réponse tronquée (MAX_TOKENS)`);
-            if (ci === 0 && hasMedia) break;
-          }
-          window._lastAiDurationMs = Math.round(performance.now() - t0);
-          _preferredModel = model;
-          safeStorage.setItem("g1_geminiModel", model);
-          return txt;
-        }
-        errors.push(`${model} : réponse vide`);
-        break;
-      } catch (e) {
-        if (/Clé API refusée/i.test(e.message)) throw e;
-        if (e.name === "AbortError") {
-          errors.push(`${model} : délai dépassé (> ${Math.round(timeoutMs / 1000)} s)`);
-        } else {
-          errors.push(`${model} : ${e.message}`);
-        }
-        break;
+  // Passe 2 (reprise auto unique sur 503/429/timeout) après courte pause de 4 s
+  if (sawTransient) {
+    if (onStatus) onStatus("Serveurs Google temporairement chargés (503) — nouvelle tentative automatique dans 4 s…");
+    await new Promise(r => setTimeout(r, 4000));
+    const retryList = [...baseOrder, ...extras.slice(0, 2)].slice(0, 4);
+    for (const model of retryList) {
+      if (onStatus) onStatus(`2ᵉ tentative via ${model}…`);
+      const res = await tryOneGeminiModel(model, parts, key, hasMedia, timeoutMs, errors);
+      if (res.ok) {
+        window._lastAiDurationMs = res.durationMs;
+        _preferredModel = model;
+        safeStorage.setItem("g1_geminiModel", model);
+        return res.text;
       }
     }
   }
+
   throw new Error(errors.length ? errors.join(" | ") : "Échec de l'appel Gemini.");
 }
 
@@ -144,15 +248,26 @@ async function testGeminiKey() {
   if (st) st.textContent = "Test en cours…";
   _preferredModel = "";
   safeStorage.removeItem("g1_geminiModel");
+  window._discoveredModelsCache = null;
+  const key = getGeminiKey();
   try {
-    await callGemini([{ text: 'Réponds uniquement {"ok":true}' }]);
+    await callGemini([{ text: 'Réponds uniquement {"ok":true}' }], {
+      onStatus: msg => { if (st) st.textContent = msg; }
+    });
     const secs = (window._lastAiDurationMs / 1000).toFixed(1).replace(".", ",");
     const skipped = window._lastAiErrors.length
-      ? ` — ignorés : ${window._lastAiErrors.join(" | ")}`
+      ? ` — ignorés : ${window._lastAiErrors.length}`
       : "";
     if (st) st.textContent = `✅ Clé valide (${_preferredModel} en ${secs} s)${skipped}`;
   } catch (e) {
-    if (st) st.textContent = `❌ ${e.message}`;
+    let discInfo = "";
+    if (key && !/Clé API refusée/i.test(e.message)) {
+      try {
+        const list = await discoverGeminiModels(key, true);
+        if (list.length) discInfo = ` | Modèles ouverts sur la clé (${list.length}) : ${list.slice(0, 10).join(", ")}${list.length > 10 ? "…" : ""}`;
+      } catch (_) {}
+    }
+    if (st) st.textContent = `❌ ${e.message}${discInfo}`;
   }
 }
 
@@ -899,6 +1014,18 @@ function normStoreName(s) {
     .trim();
 }
 
+function buildReceiptTextFallbackHtml(prefill = "") {
+  return `
+    <details class="bg-white border border-stone-200 rounded-xl p-2.5 text-xs">
+      <summary class="font-bold text-stone-700 cursor-pointer select-none">📝 Plan B : coller le texte copié du PDF (plus léger &amp; plus rapide)</summary>
+      <div class="mt-2 space-y-2">
+        <p class="text-[10px] text-stone-500">Si le fichier PDF déclenche des erreurs 503 chez Google, ouvrez votre PDF, faites <strong>Tout sélectionner → Copier</strong> puis collez le texte ci-dessous.</p>
+        <textarea id="receipt-raw-text-input" rows="5" placeholder="Collez ici les lignes du ticket / facture Drive…" class="w-full p-2 border border-stone-200 rounded-lg text-[11px] bg-stone-50 outline-none focus:border-fuchsia-500">${escH(prefill)}</textarea>
+        <button type="button" onclick="analyzeReceiptFromText()" class="w-full bg-fuchsia-600 text-white py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-700">🤖 Analyser ce texte</button>
+      </div>
+    </details>`;
+}
+
 function openReceiptModal() {
   if (!getGeminiKey()) {
     notify("Configurez d'abord votre clé API Gemini dans Réglages.");
@@ -921,6 +1048,11 @@ function openReceiptModal() {
     } else {
       ctxEl.innerHTML = `ℹ️ Aucun article coché ni produit en stock — l'IA isolera la nourriture achetée (décochée par défaut).`;
     }
+  }
+
+  const body = document.getElementById("receipt-review-body");
+  if (body && !_receiptState && !body.innerHTML.includes("receipt-raw-text-input")) {
+    body.innerHTML = `<p class="text-xs text-stone-400 italic text-center py-4">Prenez en photo votre ticket de caisse (ou importez votre facture Drive PDF), puis cliquez sur « Analyser le ticket ».</p>${buildReceiptTextFallbackHtml()}`;
   }
 }
 
@@ -964,21 +1096,7 @@ function handleReceiptFileSelect(ev) {
   }
 }
 
-async function analyzeReceiptWithAi() {
-  if (!_receiptFileB64) { notify("Ajoutez d'abord une photo de ticket ou une facture PDF."); return; }
-  const btn = document.getElementById("btn-analyze-receipt");
-  const body = document.getElementById("receipt-review-body");
-  const footer = document.getElementById("receipt-modal-footer");
-  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i> Analyse…'; }
-  if (footer) footer.classList.add("hidden");
-  if (body) {
-    body.innerHTML = '<div class="text-xs text-fuchsia-700 font-bold text-center py-10"><i class="fas fa-spinner fa-spin mr-1.5"></i> Lecture du ticket et comparaison avec vos courses cochées et votre stock…</div>';
-  }
-
-  const checkedItems = shoppingList.filter(it => it.checked);
-  const uncheckedItems = shoppingList.filter(it => !it.checked);
-  const stockSnapshot = stock.slice(0, 180);
-
+function buildReceiptPrompt(checkedItems, uncheckedItems, stockSnapshot, locDesc, rawText = "") {
   const checkedLines = checkedItems.length
     ? checkedItems.map((it, i) => `C${i} | ${it.name} | ${it.qty} ${it.unit} | ${it.store || ""} | prix_ref: €/${refPriceUnitForItem(it.qty, it.unit)}`).join("\n")
     : "(aucun article coché dans la liste active)";
@@ -991,9 +1109,11 @@ async function analyzeReceiptWithAi() {
     ? stockSnapshot.map((s, si) => `S${si} | ${s.name} | ${fmtStockQty(s)} | ${locInfo(s.loc || "frigo").label} | prix_ref: €/${refPriceUnitForItem(s.qty, s.unit)}`).join("\n")
     : "(stock vide)";
 
-  const locDesc = stockLocations.map(l => `${l.id} (${l.label})`).join(" | ");
+  const sourceBlock = rawText
+    ? `\nTEXTE DU TICKET / FACTURE DRIVE :\n${rawText.slice(0, 20000)}\n`
+    : "";
 
-  const prompt = `Tu analyses un ticket de caisse ou une facture Drive (supermarché français) après les courses.
+  return `Tu analyses un ticket de caisse ou une facture Drive (supermarché français) après les courses.
 BUT : éviter les doublons ! Les articles déjà cochés pendant les courses sont DÉJÀ dans le stock. On veut uniquement :
 (1) isoler la nourriture prise EN PLUS (hors-liste et absente du stock) pour compléter le stock manuellement,
 (2) repérer les variantes/remplacements éventuels d'un produit coché ou en stock,
@@ -1007,7 +1127,7 @@ ${stockLines}
 
 3) ARTICLES NON COCHÉS DE LA LISTE (préfixe U — pour repérer un achat oublié d'être coché) :
 ${uncheckedLines}
-
+${sourceBlock}
 RÈGLES DE RAPPROCHEMENT INTELLIGENT (très important) :
 - Reconnais les abréviations de tickets français et les correspondances générique ↔ spécifique :
   * "EMMENTAL RAP", "COMTE RAPE CR", "RAPE MOZZA", "GRUYERE RAPE" ↔ "Fromage râpé" / "Fromage rape" / "Râpé" / "Comté"
@@ -1032,7 +1152,7 @@ CLASSE CHAQUE LIGNE DU TICKET DANS L'UN DE CES 4 BLOCS :
 2. "variantes" : le produit du ticket remplace/précise une ligne cochée (C{i}) ou en stock (S{s}) différente (ex: "Crème 4%" cochée mais "Crème entière 30%" achetée, ou variété différente qu'on veut éventuellement substituer dans le stock).
 3. "prix_coches" : le produit du ticket correspond directement à un article coché (C{i}) OU déjà présent en stock (S{s}). Prix uniquement, NE PAS ré-ajouter au stock !
    - Mets "ref": "C0" ou "S12" selon la correspondance (priorité à C si les deux existent, pour marquer l'article coché comme retrouvé).
-4. "ignores" : tout le non-alimentaire, remises, promos, fidélité, sacs, totaux (libellés courts pour garder un JSON compact).
+4. "ignores" : non-alimentaire, remises, promos, fidélité, sacs (libellés courts, 40 max pour garder une réponse rapide).
 
 Réponds STRICTEMENT avec ce JSON valide :
 {
@@ -1043,172 +1163,263 @@ Réponds STRICTEMENT avec ce JSON valide :
   "prix_coches": [{"ref": "C0", "libelle_ticket": "BLE PRECUIT 4X125G", "prix_unitaire": 1.85, "unite_prix": "pièce", "prix_ligne": 1.85, "note": "Correspond à Blé"}],
   "ignores": [{"libelle_ticket": "LESSIVE", "raison": "Non alimentaire"}]
 }`;
+}
+
+function finalizeReceiptAiData(j, checkedItems, stockSnapshot) {
+  const resolveRef = (refVal, legacyIdx) => {
+    if (typeof refVal === "string") {
+      const mC = refVal.match(/^C(\d+)$/i);
+      if (mC) {
+        const idx = parseInt(mC[1], 10);
+        if (checkedItems[idx]) return { source: "course", obj: checkedItems[idx] };
+      }
+      const mS = refVal.match(/^S(\d+)$/i);
+      if (mS) {
+        const idx = parseInt(mS[1], 10);
+        if (stockSnapshot[idx]) return { source: "stock", obj: stockSnapshot[idx] };
+      }
+    }
+    if (typeof legacyIdx === "number" && checkedItems[legacyIdx]) {
+      return { source: "course", obj: checkedItems[legacyIdx] };
+    }
+    return null;
+  };
+
+  const horsListe = (Array.isArray(j.hors_liste) ? j.hors_liste : [])
+    .filter(x => x && (x.nom || x.libelle_ticket))
+    .map(x => {
+      const nom = String(x.nom || x.libelle_ticket).trim();
+      return {
+        include: false,
+        libelle: String(x.libelle_ticket || ""),
+        name: nom.charAt(0).toUpperCase() + nom.slice(1),
+        qty: parseFloat(x.quantite) > 0 ? parseFloat(x.quantite) : 1,
+        unit: STOCK_UNITS.includes(x.unite) ? x.unite : "pièce(s)",
+        variant: typeof x.conditionnement === "string" ? x.conditionnement.trim() : "",
+        unitPrice: parseFloat(x.prix_unitaire) > 0 ? Math.round(parseFloat(x.prix_unitaire) * 100) / 100 : "",
+        loc: stockLocations.some(l => l.id === x.emplacement) ? x.emplacement : guessLocation(nom),
+        note: String(x.note || "")
+      };
+    });
+
+  const variantes = (Array.isArray(j.variantes) ? j.variantes : [])
+    .map(x => {
+      if (!x) return null;
+      const resolved = resolveRef(x.ref, x.i);
+      if (!resolved) return null;
+      const oldIt = resolved.obj;
+      const newName = String(x.nouveau_nom || x.libelle_ticket || "").trim();
+      return {
+        include: false,
+        source: resolved.source,
+        shoppingItemId: resolved.source === "course" ? oldIt.id : null,
+        stockItemId: resolved.source === "stock" ? oldIt.id : null,
+        oldNormKey: oldIt.normKey,
+        oldName: oldIt.name,
+        oldQty: resolved.source === "course"
+          ? (oldIt.stockAddedQty || baseOf(oldIt.qty, oldIt.unit).qty)
+          : oldIt.qty,
+        oldBaseUnit: baseOf(oldIt.qty, oldIt.unit).unit,
+        libelle: String(x.libelle_ticket || ""),
+        newName: newName ? newName.charAt(0).toUpperCase() + newName.slice(1) : oldIt.name,
+        qty: parseFloat(x.quantite) > 0 ? parseFloat(x.quantite) : 1,
+        unit: STOCK_UNITS.includes(x.unite) ? x.unite : "pièce(s)",
+        variant: typeof x.conditionnement === "string" ? x.conditionnement.trim() : "",
+        unitPrice: parseFloat(x.prix_unitaire) > 0 ? Math.round(parseFloat(x.prix_unitaire) * 100) / 100 : "",
+        loc: stockLocations.some(l => l.id === x.emplacement) ? x.emplacement : guessLocation(newName),
+        note: String(x.note || "")
+      };
+    })
+    .filter(Boolean);
+
+  const prixCoches = (Array.isArray(j.prix_coches) ? j.prix_coches : [])
+    .map(x => {
+      if (!x) return null;
+      const resolved = resolveRef(x.ref, x.i);
+      if (!resolved) return null;
+      const it = resolved.obj;
+      const pUnit = parseFloat(x.prix_unitaire) > 0
+        ? Math.round(parseFloat(x.prix_unitaire) * 100) / 100
+        : (parseFloat(x.prix_ligne) || 0);
+      return {
+        include: pUnit > 0,
+        source: resolved.source,
+        shoppingItemId: resolved.source === "course" ? it.id : null,
+        normKey: it.normKey,
+        itemName: it.name,
+        libelle: String(x.libelle_ticket || ""),
+        unitPrice: pUnit,
+        priceUnit: String(x.unite_prix || refPriceUnitForItem(it.qty, it.unit)),
+        linePrice: parseFloat(x.prix_ligne) || null,
+        note: String(x.note || "")
+      };
+    })
+    .filter(Boolean);
+
+  const matchedCheckedIds = new Set();
+  prixCoches.forEach(r => {
+    if (r.source === "course" && r.shoppingItemId != null) matchedCheckedIds.add(String(r.shoppingItemId));
+  });
+  variantes.forEach(r => {
+    if (r.source === "course" && r.shoppingItemId != null) matchedCheckedIds.add(String(r.shoppingItemId));
+  });
+
+  const storeDetected = String(j.magasin_detecte || "");
+  const detNorm = normStoreName(storeDetected);
+  const absents = checkedItems
+    .filter(it => !matchedCheckedIds.has(String(it.id)))
+    .map(it => {
+      const itStoreNorm = normStoreName(it.store);
+      const sameStore = !detNorm || !itStoreNorm
+        ? true
+        : (detNorm.includes(itStoreNorm) || itStoreNorm.includes(detNorm));
+      return {
+        include: false,
+        shoppingItemId: it.id,
+        normKey: it.normKey,
+        name: it.name,
+        qty: it.qty,
+        unit: it.unit,
+        store: it.store || "",
+        variant: it.variant || "",
+        stockAdded: !!it.stockAdded,
+        stockAddedQty: it.stockAddedQty || baseOf(it.qty, it.unit).qty,
+        sameStore
+      };
+    })
+    .sort((a, b) => (Number(b.sameStore) - Number(a.sameStore)) || a.name.localeCompare(b.name, "fr"));
+
+  const ignores = (Array.isArray(j.ignores) ? j.ignores : [])
+    .filter(x => x && (x.libelle_ticket || x.raison))
+    .map(x => ({
+      libelle: String(x.libelle_ticket || "Ligne"),
+      raison: String(x.raison || "Ignoré")
+    }));
+
+  _receiptState = {
+    storeDetected,
+    totalTicket: typeof j.total_ticket === "number" ? j.total_ticket : null,
+    checkedCountAtScan: checkedItems.length,
+    horsListe,
+    variantes,
+    prixCoches,
+    absents,
+    ignores
+  };
+
+  _receiptDetailsState = {
+    prixCoches: false,
+    absents: absents.length > 0,
+    ignores: false
+  };
+
+  renderReceiptReview();
+  document.getElementById("receipt-modal-footer")?.classList.remove("hidden");
+  const secs = (window._lastAiDurationMs / 1000).toFixed(1).replace(".", ",");
+  notify(`🧾 Ticket analysé via ${_preferredModel} (${secs} s) : ${horsListe.length} à ajouter, ${variantes.length} variante(s), ${prixCoches.length} retrouvé(s)${absents.length ? `, ${absents.length} absent(s)` : ""}.`);
+}
+
+function renderReceiptError(err, prefillText = "") {
+  const body = document.getElementById("receipt-review-body");
+  if (!body) return;
+  const msg = String(err?.message || err || "Erreur inconnue");
+  const is503 = /\(503\)|high demand|overloaded|satur/i.test(msg);
+  body.innerHTML = `
+    <div class="bg-red-50 border border-red-200 rounded-xl p-3 space-y-2 text-xs text-red-800">
+      <div class="font-extrabold">❌ ${is503 ? "Serveurs Gemini temporairement saturés (erreur 503)" : "Erreur d'analyse"}</div>
+      ${is503 ? `<p class="text-[11px] text-red-700">Ta clé API et l'application fonctionnent bien — les serveurs Google sont juste surchargés en ce moment. Tu peux réessayer, tester les autres modèles ouverts sur ta clé, ou coller le texte copié du PDF (plus léger).</p>` : ""}
+      <div class="text-[10px] font-mono break-words opacity-80 bg-white/70 rounded-lg p-2 border border-red-100">${escH(msg)}</div>
+      <div class="flex flex-wrap gap-1.5 pt-1">
+        ${_receiptFileB64 ? `<button type="button" onclick="analyzeReceiptWithAi()" class="bg-stone-800 text-white px-3 py-1.5 rounded-lg text-[11px] font-bold hover:bg-stone-700">🔄 Réessayer l'analyse</button>` : ""}
+        <button type="button" onclick="diagnoseReceiptModels()" class="bg-white border border-red-300 text-red-800 px-3 py-1.5 rounded-lg text-[11px] font-bold hover:bg-red-100">🔎 Voir les modèles dispos</button>
+      </div>
+      <div id="receipt-models-diag" class="hidden text-[10px] font-mono bg-white rounded-lg p-2 border border-stone-200 text-stone-700"></div>
+    </div>
+    ${buildReceiptTextFallbackHtml(prefillText)}`;
+}
+
+async function diagnoseReceiptModels() {
+  const el = document.getElementById("receipt-models-diag");
+  const key = getGeminiKey();
+  if (!el || !key) return;
+  el.classList.remove("hidden");
+  el.textContent = "Interrogation de l'API Google…";
+  try {
+    const list = await discoverGeminiModels(key, true);
+    el.textContent = list.length
+      ? `Modèles compatibles ouverts sur ta clé (${list.length}) : ${list.join(", ")}`
+      : "Aucun modèle compatible trouvé.";
+  } catch (e) {
+    el.textContent = `❌ ${e.message}`;
+  }
+}
+
+async function analyzeReceiptWithAi() {
+  if (!_receiptFileB64) { notify("Ajoutez d'abord une photo de ticket ou une facture PDF."); return; }
+  const btn = document.getElementById("btn-analyze-receipt");
+  const body = document.getElementById("receipt-review-body");
+  const footer = document.getElementById("receipt-modal-footer");
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i> Analyse…'; }
+  if (footer) footer.classList.add("hidden");
+
+  const setProgress = msg => {
+    if (body) {
+      body.innerHTML = `<div class="text-xs text-fuchsia-700 font-bold text-center py-10 px-4"><i class="fas fa-spinner fa-spin mr-1.5"></i> ${escH(msg)}</div>`;
+    }
+  };
+  setProgress("Lecture du ticket et comparaison avec vos courses cochées et votre stock…");
+
+  const checkedItems = shoppingList.filter(it => it.checked);
+  const uncheckedItems = shoppingList.filter(it => !it.checked);
+  const stockSnapshot = stock.slice(0, 180);
+  const locDesc = stockLocations.map(l => `${l.id} (${l.label})`).join(" | ");
+  const prompt = buildReceiptPrompt(checkedItems, uncheckedItems, stockSnapshot, locDesc, "");
 
   try {
-    const txt = await callGemini([
-      { text: prompt },
-      { inline_data: { mime_type: _receiptFileMime || "image/jpeg", data: _receiptFileB64 } }
-    ]);
+    const txt = await callGemini(
+      [
+        { text: prompt },
+        { inline_data: { mime_type: _receiptFileMime || "image/jpeg", data: _receiptFileB64 } }
+      ],
+      { onStatus: setProgress }
+    );
     const j = parseAiJson(txt);
-
-    const resolveRef = (refVal, legacyIdx) => {
-      if (typeof refVal === "string") {
-        const mC = refVal.match(/^C(\d+)$/i);
-        if (mC) {
-          const idx = parseInt(mC[1], 10);
-          if (checkedItems[idx]) return { source: "course", obj: checkedItems[idx] };
-        }
-        const mS = refVal.match(/^S(\d+)$/i);
-        if (mS) {
-          const idx = parseInt(mS[1], 10);
-          if (stockSnapshot[idx]) return { source: "stock", obj: stockSnapshot[idx] };
-        }
-      }
-      if (typeof legacyIdx === "number" && checkedItems[legacyIdx]) {
-        return { source: "course", obj: checkedItems[legacyIdx] };
-      }
-      return null;
-    };
-
-    const horsListe = (Array.isArray(j.hors_liste) ? j.hors_liste : [])
-      .filter(x => x && (x.nom || x.libelle_ticket))
-      .map(x => {
-        const nom = String(x.nom || x.libelle_ticket).trim();
-        return {
-          include: false, // Décoché par défaut : aucun remplissage auto du stock
-          libelle: String(x.libelle_ticket || ""),
-          name: nom.charAt(0).toUpperCase() + nom.slice(1),
-          qty: parseFloat(x.quantite) > 0 ? parseFloat(x.quantite) : 1,
-          unit: STOCK_UNITS.includes(x.unite) ? x.unite : "pièce(s)",
-          variant: typeof x.conditionnement === "string" ? x.conditionnement.trim() : "",
-          unitPrice: parseFloat(x.prix_unitaire) > 0 ? Math.round(parseFloat(x.prix_unitaire) * 100) / 100 : "",
-          loc: stockLocations.some(l => l.id === x.emplacement) ? x.emplacement : guessLocation(nom),
-          note: String(x.note || "")
-        };
-      });
-
-    const variantes = (Array.isArray(j.variantes) ? j.variantes : [])
-      .map(x => {
-        if (!x) return null;
-        const resolved = resolveRef(x.ref, x.i);
-        if (!resolved) return null;
-        const oldIt = resolved.obj;
-        const newName = String(x.nouveau_nom || x.libelle_ticket || "").trim();
-        return {
-          include: false, // Décoché par défaut : validation manuelle obligatoire
-          source: resolved.source,
-          shoppingItemId: resolved.source === "course" ? oldIt.id : null,
-          stockItemId: resolved.source === "stock" ? oldIt.id : null,
-          oldNormKey: oldIt.normKey,
-          oldName: oldIt.name,
-          oldQty: resolved.source === "course"
-            ? (oldIt.stockAddedQty || baseOf(oldIt.qty, oldIt.unit).qty)
-            : oldIt.qty,
-          oldBaseUnit: baseOf(oldIt.qty, oldIt.unit).unit,
-          libelle: String(x.libelle_ticket || ""),
-          newName: newName ? newName.charAt(0).toUpperCase() + newName.slice(1) : oldIt.name,
-          qty: parseFloat(x.quantite) > 0 ? parseFloat(x.quantite) : 1,
-          unit: STOCK_UNITS.includes(x.unite) ? x.unite : "pièce(s)",
-          variant: typeof x.conditionnement === "string" ? x.conditionnement.trim() : "",
-          unitPrice: parseFloat(x.prix_unitaire) > 0 ? Math.round(parseFloat(x.prix_unitaire) * 100) / 100 : "",
-          loc: stockLocations.some(l => l.id === x.emplacement) ? x.emplacement : guessLocation(newName),
-          note: String(x.note || "")
-        };
-      })
-      .filter(Boolean);
-
-    const prixCoches = (Array.isArray(j.prix_coches) ? j.prix_coches : [])
-      .map(x => {
-        if (!x) return null;
-        const resolved = resolveRef(x.ref, x.i);
-        if (!resolved) return null;
-        const it = resolved.obj;
-        const pUnit = parseFloat(x.prix_unitaire) > 0
-          ? Math.round(parseFloat(x.prix_unitaire) * 100) / 100
-          : (parseFloat(x.prix_ligne) || 0);
-        return {
-          include: pUnit > 0, // Ne modifie jamais le stock : uniquement les prix
-          source: resolved.source,
-          shoppingItemId: resolved.source === "course" ? it.id : null,
-          normKey: it.normKey,
-          itemName: it.name,
-          libelle: String(x.libelle_ticket || ""),
-          unitPrice: pUnit,
-          priceUnit: String(x.unite_prix || refPriceUnitForItem(it.qty, it.unit)),
-          linePrice: parseFloat(x.prix_ligne) || null,
-          note: String(x.note || "")
-        };
-      })
-      .filter(Boolean);
-
-    // Bloc 4 (calculé côté JS pour être fiable à 100 %) :
-    // articles cochés pendant les courses mais absents des correspondances prix et des variantes
-    const matchedCheckedIds = new Set();
-    prixCoches.forEach(r => {
-      if (r.source === "course" && r.shoppingItemId != null) matchedCheckedIds.add(String(r.shoppingItemId));
-    });
-    variantes.forEach(r => {
-      if (r.source === "course" && r.shoppingItemId != null) matchedCheckedIds.add(String(r.shoppingItemId));
-    });
-
-    const storeDetected = String(j.magasin_detecte || "");
-    const detNorm = normStoreName(storeDetected);
-    const absents = checkedItems
-      .filter(it => !matchedCheckedIds.has(String(it.id)))
-      .map(it => {
-        const itStoreNorm = normStoreName(it.store);
-        const sameStore = !detNorm || !itStoreNorm
-          ? true
-          : (detNorm.includes(itStoreNorm) || itStoreNorm.includes(detNorm));
-        return {
-          include: false, // Décoché par défaut : ne jamais retirer du stock sans clic explicite
-          shoppingItemId: it.id,
-          normKey: it.normKey,
-          name: it.name,
-          qty: it.qty,
-          unit: it.unit,
-          store: it.store || "",
-          variant: it.variant || "",
-          stockAdded: !!it.stockAdded,
-          stockAddedQty: it.stockAddedQty || baseOf(it.qty, it.unit).qty,
-          sameStore
-        };
-      })
-      .sort((a, b) => (Number(b.sameStore) - Number(a.sameStore)) || a.name.localeCompare(b.name, "fr"));
-
-    const ignores = (Array.isArray(j.ignores) ? j.ignores : [])
-      .filter(x => x && (x.libelle_ticket || x.raison))
-      .map(x => ({
-        libelle: String(x.libelle_ticket || "Ligne"),
-        raison: String(x.raison || "Ignoré")
-      }));
-
-    _receiptState = {
-      storeDetected,
-      totalTicket: typeof j.total_ticket === "number" ? j.total_ticket : null,
-      checkedCountAtScan: checkedItems.length,
-      horsListe,
-      variantes,
-      prixCoches,
-      absents,
-      ignores
-    };
-
-    // Bloc 3 (correspondances & prix) replié par défaut sur téléphone, Bloc 4 visible si des articles manquent
-    _receiptDetailsState = {
-      prixCoches: false,
-      absents: absents.length > 0,
-      ignores: false
-    };
-
-    renderReceiptReview();
-    if (footer) footer.classList.remove("hidden");
-    const secs = (window._lastAiDurationMs / 1000).toFixed(1).replace(".", ",");
-    notify(`🧾 Ticket analysé (${secs} s) : ${horsListe.length} à ajouter, ${variantes.length} variante(s), ${prixCoches.length} retrouvé(s)${absents.length ? `, ${absents.length} absent(s)` : ""}.`);
+    finalizeReceiptAiData(j, checkedItems, stockSnapshot);
   } catch (e) {
-    if (body) body.innerHTML = `<div class="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-700 font-bold">❌ Erreur d'analyse : ${escH(e.message)}</div>`;
+    renderReceiptError(e, "");
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "🤖 Analyser le ticket"; }
+  }
+}
+
+async function analyzeReceiptFromText() {
+  const ta = document.getElementById("receipt-raw-text-input");
+  const rawText = (ta?.value || "").trim();
+  if (!rawText) { notify("Collez d'abord le texte du ticket ou du PDF."); return; }
+
+  const body = document.getElementById("receipt-review-body");
+  const footer = document.getElementById("receipt-modal-footer");
+  if (footer) footer.classList.add("hidden");
+
+  const setProgress = msg => {
+    if (body) {
+      body.innerHTML = `<div class="text-xs text-fuchsia-700 font-bold text-center py-10 px-4"><i class="fas fa-spinner fa-spin mr-1.5"></i> ${escH(msg)}</div>`;
+    }
+  };
+  setProgress("Analyse du texte du ticket (mode léger)…");
+
+  const checkedItems = shoppingList.filter(it => it.checked);
+  const uncheckedItems = shoppingList.filter(it => !it.checked);
+  const stockSnapshot = stock.slice(0, 180);
+  const locDesc = stockLocations.map(l => `${l.id} (${l.label})`).join(" | ");
+  const prompt = buildReceiptPrompt(checkedItems, uncheckedItems, stockSnapshot, locDesc, rawText);
+
+  try {
+    const txt = await callGemini([{ text: prompt }], { timeoutMs: 45000, onStatus: setProgress });
+    const j = parseAiJson(txt);
+    finalizeReceiptAiData(j, checkedItems, stockSnapshot);
+  } catch (e) {
+    renderReceiptError(e, rawText);
   }
 }
 
