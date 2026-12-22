@@ -299,14 +299,19 @@
 
     <!-- ==================== VUE 3 : COURSES ==================== -->
     <div id="view-shopping" class="hidden space-y-5 no-print">
-      <div class="bg-white p-4 rounded-2xl border border-stone-200 shadow-xs space-y-3">
+      <!-- Barre Mode Magasin (V1.1-C) -->
+      <div id="store-mode-bar" class="hidden sticky top-16 z-30 bg-stone-900 text-white p-3 rounded-2xl shadow-lg space-y-2"></div>
+
+      <div id="shopping-controls-card" class="bg-white p-4 rounded-2xl border border-stone-200 shadow-xs space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-1.5">
+            <button onclick="toggleStoreMode()" id="btn-store-mode" class="bg-orange-500 text-white px-3 py-2 rounded-xl text-xs font-extrabold hover:bg-orange-600 shadow-xs"><i class="fas fa-basket-shopping mr-1"></i> Mode Magasin</button>
             <button onclick="generateShoppingList('w1', false)" class="bg-emerald-600 text-white px-3 py-2 rounded-xl text-xs font-bold hover:bg-emerald-700"><i class="fas fa-sync-alt mr-1"></i> Générer S1</button>
             <button onclick="generateShoppingList('w2', false)" class="bg-emerald-600 text-white px-3 py-2 rounded-xl text-xs font-bold hover:bg-emerald-700"><i class="fas fa-sync-alt mr-1"></i> Générer S2</button>
             <button onclick="generateShoppingList('all', false)" class="bg-stone-800 text-white px-3 py-2 rounded-xl text-xs font-bold hover:bg-stone-700"><i class="fas fa-layer-group mr-1"></i> S1 + S2</button>
             <button onclick="togglePasteBox()" class="bg-purple-50 text-purple-700 border border-purple-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-purple-100"><i class="fas fa-paste mr-1"></i> Coller liste</button>
             <button onclick="runAiSort()" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-indigo-100"><i class="fas fa-wand-magic-sparkles mr-1"></i> Tri &amp; propositions IA</button>
+            <button onclick="openReceiptModal()" class="bg-fuchsia-600 text-white px-3 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-700 shadow-xs"><i class="fas fa-receipt mr-1"></i> Scanner ticket</button>
             <button onclick="openPrefsFromCourses()" class="bg-stone-100 text-stone-600 border border-stone-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-stone-200"><i class="fas fa-tags mr-1"></i> Affectations</button>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
@@ -348,7 +353,7 @@
 
       <div id="stores-columns" class="grid grid-cols-1 lg:grid-cols-2 gap-6"></div>
 
-      <div class="bg-white p-4 rounded-2xl border border-cyan-200 shadow-xs space-y-3">
+      <div id="shopping-footer-card" class="bg-white p-4 rounded-2xl border border-cyan-200 shadow-xs space-y-3">
         <div id="list-totals"></div>
         <div id="stock-mini-panel"></div>
         <div class="flex flex-wrap gap-2 pt-1 border-t border-stone-100">
@@ -769,6 +774,49 @@
           <button type="button" onclick="document.getElementById('new-loc-icon').value='🪣'" class="w-8 h-8 rounded-lg border border-stone-200 bg-white text-base hover:bg-stone-100">🪣</button>
           <button type="button" onclick="document.getElementById('new-loc-icon').value='🌿'" class="w-8 h-8 rounded-lg border border-stone-200 bg-white text-base hover:bg-stone-100">🌿</button>
           <button type="button" onclick="document.getElementById('new-loc-icon').value='🏠'" class="w-8 h-8 rounded-lg border border-stone-200 bg-white text-base hover:bg-stone-100">🏠</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODALE 9 : RAPPROCHEMENT TICKET / DRIVE IA (V1.1-C) ==================== -->
+  <div id="receipt-modal" class="hidden fixed inset-0 bg-stone-900/70 z-[72] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
+    <div class="bg-white w-full md:max-w-2xl rounded-t-3xl md:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="p-4 border-b border-stone-200 flex items-center justify-between bg-stone-50">
+        <div>
+          <div class="text-[10px] font-black uppercase text-fuchsia-600">Assistant Ticket / Facture Drive</div>
+          <h3 class="font-extrabold text-base text-stone-900">🧾 Rapprochement ticket IA</h3>
+          <p class="text-[10px] text-stone-500">Prix réels, variantes achetées et nourriture hors-liste — vous validez chaque ligne avant toute action.</p>
+        </div>
+        <button onclick="closeReceiptModal()" class="w-8 h-8 rounded-full bg-stone-200 text-stone-700 font-bold shrink-0">✕</button>
+      </div>
+
+      <div class="p-3.5 border-b border-stone-100 bg-fuchsia-50/40 space-y-2.5">
+        <div id="receipt-context-info" class="text-[11px] font-bold text-stone-600"></div>
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="bg-fuchsia-600 text-white px-3 py-2 rounded-xl text-xs font-bold cursor-pointer hover:bg-fuchsia-700 shadow-xs">
+            📷 Photo du ticket
+            <input type="file" accept="image/*" capture="environment" onchange="handleReceiptFileSelect(event)" class="hidden">
+          </label>
+          <label class="bg-white border border-fuchsia-300 text-fuchsia-700 px-3 py-2 rounded-xl text-xs font-bold cursor-pointer hover:bg-fuchsia-50">
+            🖼️ Galerie / PDF Drive
+            <input type="file" accept="image/*,.pdf,application/pdf" onchange="handleReceiptFileSelect(event)" class="hidden">
+          </label>
+          <button type="button" id="btn-analyze-receipt" onclick="analyzeReceiptWithAi()" class="hidden bg-stone-800 text-white px-4 py-2 rounded-xl text-xs font-extrabold hover:bg-stone-700 shadow-xs">🤖 Analyser le ticket</button>
+          <img id="receipt-preview" alt="aperçu ticket" class="hidden h-16 rounded-lg border border-fuchsia-200 object-cover">
+        </div>
+        <div id="receipt-file-status" class="text-[11px] font-bold text-fuchsia-700"></div>
+      </div>
+
+      <div id="receipt-review-body" class="flex-1 overflow-y-auto p-3.5 space-y-4 bg-stone-50">
+        <p class="text-xs text-stone-400 italic text-center py-6">Prenez en photo votre ticket de caisse (ou importez votre facture Drive PDF), puis cliquez sur « Analyser le ticket ».</p>
+      </div>
+
+      <div id="receipt-modal-footer" class="hidden p-3 border-t border-stone-200 bg-white space-y-2">
+        <div id="receipt-apply-summary" class="text-[11px] font-bold text-stone-600 text-center"></div>
+        <div class="flex gap-2">
+          <button type="button" onclick="closeReceiptModal()" class="flex-1 bg-stone-200 text-stone-700 py-2.5 rounded-xl text-xs font-bold hover:bg-stone-300">Annuler</button>
+          <button type="button" onclick="applyReceiptReview()" class="flex-[2] bg-emerald-600 text-white py-2.5 rounded-xl text-xs font-extrabold hover:bg-emerald-700 shadow-xs">✓ Appliquer la sélection</button>
         </div>
       </div>
     </div>
