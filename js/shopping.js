@@ -1,4 +1,5 @@
 let hideCheckedItems = false;
+let storeModeActive = false;
 let pendingReview = null;
 let pendingDishRemoval = null;
 let pendingQuickItem = null;
@@ -166,6 +167,54 @@ function findStockMatchesForItem(itemName, itemNormKey, itemUnit) {
   });
 
   return { exactTotal, nearMatches };
+}
+
+// ==================== MODE MAGASIN (V1.1-C) ====================
+function toggleStoreMode(forceVal = null) {
+  storeModeActive = forceVal !== null ? !!forceVal : !storeModeActive;
+  renderShoppingList();
+  if (storeModeActive) {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    notify("🛒 Mode Magasin activé : grandes cases faciles à cocher d'une main.");
+  }
+}
+
+function renderStoreModeBar() {
+  const bar = document.getElementById("store-mode-bar");
+  const controlsCard = document.getElementById("shopping-controls-card");
+  const footerCard = document.getElementById("shopping-footer-card");
+  if (!bar) return;
+
+  if (!storeModeActive) {
+    bar.classList.add("hidden");
+    controlsCard?.classList.remove("hidden");
+    footerCard?.classList.remove("hidden");
+    return;
+  }
+
+  controlsCard?.classList.add("hidden");
+  footerCard?.classList.add("hidden");
+  bar.classList.remove("hidden");
+
+  const total = shoppingList.length;
+  const checked = shoppingList.filter(i => i.checked).length;
+  const pct = total ? Math.round((checked / total) * 100) : 0;
+
+  bar.innerHTML = `
+    <div class="flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="text-sm font-black text-orange-400">🛒 Mode Magasin</span>
+        <span class="text-xs font-extrabold bg-white/15 px-2.5 py-0.5 rounded-full whitespace-nowrap">${checked} / ${total} (${pct}%)</span>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" onclick="toggleHideChecked()" class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold ${hideCheckedItems ? "bg-orange-500 text-white" : "bg-white/15 text-white hover:bg-white/25"}">${hideCheckedItems ? "👁 Tous" : "🙈 Restants"}</button>
+        <button type="button" onclick="openReceiptModal()" class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-fuchsia-600 text-white hover:bg-fuchsia-500">🧾 Ticket</button>
+        <button type="button" onclick="toggleStoreMode(false)" class="px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold bg-white text-stone-900 hover:bg-stone-200">✕ Quitter</button>
+      </div>
+    </div>
+    <div class="w-full h-2 bg-white/15 rounded-full overflow-hidden">
+      <div class="h-full bg-gradient-to-r from-orange-400 to-emerald-400 transition-all duration-300" style="width:${pct}%"></div>
+    </div>`;
 }
 
 // ==================== GÉNÉRATION DE LISTE & REVUE ====================
@@ -578,7 +627,7 @@ function toggleCheckItem(id) {
     }
     it.stockAdded = true;
     it.stockAddedQty = b.qty;
-    notify(`🧊 « ${it.name} » rangé au stock.`);
+    if (!storeModeActive) notify(`🧊 « ${it.name} » rangé au stock.`);
   } else if (!it.checked && it.stockAdded) {
     const b = baseOf(it.stockAddedQty || it.qty, it.unit);
     const idx = stock.findIndex(s => s.normKey === it.normKey && s.unit === b.unit);
@@ -684,7 +733,7 @@ function clearPriceModal() {
   renderShoppingList();
 }
 
-// ==================== RENDU LISTE DE COURSES ====================
+// ==================== RENDU LISTE DE COURSES (STANDARD & MODE MAGASIN) ====================
 function storeIsOpen(store) { return openStores[store] !== false; }
 function toggleStoreOpen(store) {
   openStores[store] = !storeIsOpen(store);
@@ -693,6 +742,8 @@ function toggleStoreOpen(store) {
 }
 
 function renderShoppingList() {
+  renderStoreModeBar();
+
   const totalChecked = shoppingList.filter(i => i.checked).length;
   const btnToggle = document.getElementById("btn-toggle-checked");
   if (btnToggle) {
@@ -707,12 +758,17 @@ function renderShoppingList() {
   const columnsEl = document.getElementById("stores-columns");
   if (!columnsEl) return;
 
-  columnsEl.innerHTML = stores.map(store => {
+  // En Mode Magasin, on masque les magasins vides pour éviter de scroller inutilement
+  const visibleStores = storeModeActive
+    ? stores.filter(s => shoppingList.some(i => i.store === s))
+    : stores;
+  const storesToRender = visibleStores.length ? visibleStores : stores;
+
+  columnsEl.innerHTML = storesToRender.map(store => {
     const st = storeStyle(store);
     const allStoreItems = shoppingList.filter(i => i.store === store);
     const items = hideCheckedItems ? allStoreItems.filter(i => !i.checked) : allStoreItems;
     const badgeTxt = `${allStoreItems.filter(i => !i.checked).length} / ${allStoreItems.length}`;
-    // Ordre EXACT des rayons configurés pour CE magasin dans Rayons & Sync
     const order = aislesConfig[store] || [];
     const grouped = {};
     items.forEach(it => {
@@ -722,14 +778,27 @@ function renderShoppingList() {
     const sortedAisles = [...order, ...(order.includes("Autres") ? [] : ["Autres"])].filter(a => grouped[a] && grouped[a].length);
 
     const body = !items.length
-      ? `<p class="text-xs text-stone-400 italic text-center py-6">Aucun ingrédient prévu chez ${escH(store)}.</p>`
+      ? `<p class="text-xs text-stone-400 italic text-center py-6">${allStoreItems.length ? "Tous les articles sont cochés 🎉" : `Aucun ingrédient prévu chez ${escH(store)}.`}</p>`
       : sortedAisles.map((aisle, idx) => `
-        <div class="space-y-1.5">
-          <div class="text-[11px] font-black uppercase tracking-wider text-stone-500 flex items-center gap-1.5 border-b border-stone-100 pb-1">
-            <span class="bg-stone-200 text-stone-700 w-4 h-4 rounded-full inline-flex items-center justify-center text-[9px]">${idx + 1}</span>
+        <div class="${storeModeActive ? "space-y-2" : "space-y-1.5"}">
+          <div class="${storeModeActive ? "text-xs py-1 bg-stone-100 px-2.5 rounded-lg" : "text-[11px] pb-1 border-b border-stone-100"} font-black uppercase tracking-wider text-stone-600 flex items-center gap-1.5">
+            <span class="bg-stone-800 text-white w-5 h-5 rounded-full inline-flex items-center justify-center text-[10px]">${idx + 1}</span>
             ${escH(aisle)}
           </div>
           ${grouped[aisle].map(it => {
+            if (storeModeActive) {
+              // Rendu ultra-épuré, aéré et cliquable d'une main pour les allées du magasin
+              return `
+                <label class="flex items-center gap-3.5 p-3.5 rounded-2xl border-2 cursor-pointer transition select-none ${it.checked ? "bg-emerald-50/60 border-emerald-200 opacity-50" : "bg-white border-stone-200 active:scale-[0.99] shadow-2xs"}">
+                  <input type="checkbox" ${it.checked ? "checked" : ""} onchange="toggleCheckItem('${it.id}')" class="w-6 h-6 accent-emerald-600 rounded-lg shrink-0">
+                  <div class="flex-1 min-w-0">
+                    <div class="text-base font-extrabold leading-snug break-words ${it.checked ? "line-through text-stone-400" : "text-stone-900"}">${escH(it.name)}</div>
+                    ${it.variant ? `<div class="text-xs font-bold text-cyan-700 mt-0.5">📦 ${escH(it.variant)}</div>` : ""}
+                  </div>
+                  <span class="px-2.5 py-1 rounded-xl font-black text-sm shrink-0 ${it.checked ? "bg-stone-200 text-stone-500" : "bg-orange-100 text-orange-800"}">${escH(String(it.qty).replace(".", ","))} ${escH(it.unit)}</span>
+                </label>`;
+            }
+
             const customPrice = itemPrices[it.normKey];
             const priceBtnLabel = customPrice !== undefined ? `${customPrice.toFixed(2)}€` : "€";
             const inOrder = order.includes(it.aisle);
@@ -818,7 +887,7 @@ function shareWhatsApp() {
   window.open("https://wa.me/?text=" + encodeURIComponent(txt), "_blank");
 }
 
-// ==================== SÉLECTEURS MAGASIN / RAYONS (FILTRÉS PAR MAGASIN DANS L'ORDRE EXACT) ====================
+// ==================== SÉLECTEURS MAGASIN / RAYONS ====================
 function populateStoreSelects() {
   ["quick-item-store", "rec-store"].forEach(id => {
     const sel = document.getElementById(id);

@@ -634,3 +634,445 @@ async function saveAiAdaptationToNotes() {
   renderRecipeModalContent(meal, activeRecipeDetail, false);
   notify(`💾 Adaptation ${ad.appareil} enregistrée dans les notes de la recette.`);
 }
+
+// ==================== V1.1-C : RAPPROCHEMENT TICKET DE CAISSE / FACTURE DRIVE IA ====================
+let _receiptFileB64 = null;
+let _receiptFileMime = "image/jpeg";
+let _receiptState = null;
+
+function openReceiptModal() {
+  if (!getGeminiKey()) {
+    notify("Configurez d'abord votre clé API Gemini dans Réglages.");
+    switchTab("settings");
+    return;
+  }
+  const modal = document.getElementById("receipt-modal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+
+  const checkedCount = shoppingList.filter(i => i.checked).length;
+  const uncheckedCount = shoppingList.filter(i => !i.checked).length;
+  const ctxEl = document.getElementById("receipt-context-info");
+  if (ctxEl) {
+    ctxEl.innerHTML = checkedCount
+      ? `✅ <strong>${checkedCount}</strong> article(s) coché(s) (déjà passés en stock) • ${uncheckedCount} non coché(s)`
+      : `ℹ️ Aucun article coché pour l'instant (${uncheckedCount} en liste) — l'IA pourra quand même relever les prix et repérer la nourriture hors-liste.`;
+  }
+}
+
+function closeReceiptModal() {
+  document.getElementById("receipt-modal")?.classList.add("hidden");
+}
+
+function handleReceiptFileSelect(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  ev.target.value = "";
+
+  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
+  const st = document.getElementById("receipt-file-status");
+  const prev = document.getElementById("receipt-preview");
+  const btn = document.getElementById("btn-analyze-receipt");
+
+  if (isPdf) {
+    const reader = new FileReader();
+    reader.onload = e2 => {
+      const b64 = String(e2.target.result || "").split(",")[1];
+      if (!b64) { notify("Impossible de lire ce PDF."); return; }
+      _receiptFileB64 = b64;
+      _receiptFileMime = "application/pdf";
+      prev?.classList.add("hidden");
+      if (st) st.textContent = `📄 Facture PDF prête : ${file.name}`;
+      btn?.classList.remove("hidden");
+    };
+    reader.readAsDataURL(file);
+  } else {
+    _receiptFileMime = "image/jpeg";
+    compressImageFile(file, 1400, b64 => {
+      _receiptFileB64 = b64;
+      if (prev) {
+        prev.src = "data:image/jpeg;base64," + b64;
+        prev.classList.remove("hidden");
+      }
+      if (st) st.textContent = `📷 Ticket prêt (${file.name || "photo"})`;
+      btn?.classList.remove("hidden");
+    });
+  }
+}
+
+async function analyzeReceiptWithAi() {
+  if (!_receiptFileB64) { notify("Ajoutez d'abord une photo de ticket ou une facture PDF."); return; }
+  const btn = document.getElementById("btn-analyze-receipt");
+  const body = document.getElementById("receipt-review-body");
+  const footer = document.getElementById("receipt-modal-footer");
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i> Analyse…'; }
+  if (footer) footer.classList.add("hidden");
+  if (body) {
+    body.innerHTML = '<div class="text-xs text-fuchsia-700 font-bold text-center py-10"><i class="fas fa-spinner fa-spin mr-1.5"></i> Lecture du ticket et rapprochement avec vos articles cochés…</div>';
+  }
+
+  const checkedItems = shoppingList.filter(it => it.checked);
+  const uncheckedItems = shoppingList.filter(it => !it.checked);
+  const checkedLines = checkedItems.length
+    ? checkedItems.map((it, i) => `${i} | ${it.name} | ${it.qty} ${it.unit} | ${it.store}`).join("\n")
+    : "(aucun article coché)";
+  const uncheckedLines = uncheckedItems.length
+    ? uncheckedItems.slice(0, 60).map(it => `- ${it.name} (${it.qty} ${it.unit})`).join("\n")
+    : "(aucun)";
+  const locIds = stockLocations.map(l => l.id).join(", ");
+
+  const prompt = `Tu analyses un ticket de caisse ou une facture Drive (supermarché français) après les courses.
+CONTEXTE IMPORTANT :
+Les articles COCHÉS ci-dessous ont DÉJÀ été rangés automatiquement dans le stock pendant les courses.
+Il ne faut donc PAS les ré-ajouter au stock, sauf s'il y a eu un REMPLACEMENT / VARIANTE au magasin.
+
+ARTICLES COCHÉS DANS LA LISTE (index | nom | quantité | magasin) :
+${checkedLines}
+
+AUTRES ARTICLES NON COCHÉS DE LA LISTE (pour info) :
+${uncheckedLines}
+
+CLASSE CHAQUE LIGNE DU TICKET DANS L'UN DE CES 4 BLOCS :
+1. "prix_coches" : le produit du ticket correspond directement à un article COCHÉ (index i).
+   Calcule "prix_unitaire" en euros ramené à l'unité de référence :
+   - si l'article est en g ou kg -> prix au kg (€/kg)
+   - si l'article est en ml, cl ou L -> prix au litre (€/L)
+   - sinon -> prix à la pièce / paquet / boîte (€/pièce)
+   Indique aussi "prix_ligne" (le montant payé sur le ticket) et "unite_prix" ("kg", "L" ou "pièce").
+
+2. "variantes" : le produit du ticket remplace manifestement un article COCHÉ (index i) qui était en rupture ou sur lequel l'acheteur a changé d'avis (ex : "Crème 4 %" cochée mais "Crème liquide entière 30%" achetée ; "Brocolis" cochés mais "Haricots verts" achetés ; variante différente d'un même type de produit).
+   Donne le vrai "nouveau_nom", "quantite", "unite" (un de : ${STOCK_UNITS.join(", ")}), "prix_unitaire", "emplacement" (un de : ${locIds}) et une courte "note".
+
+3. "hors_liste" : UNIQUEMENT des produits ALIMENTAIRES (nourriture / boissons) présents sur le ticket qui ne correspondent à AUCUN article coché ni variante.
+   EXCLURE absolument tout ce qui n'est pas alimentaire (hygiène, entretien, papeterie, sacs, consignes, remises, fidélité).
+   Donne "nom" propre en français, "quantite", "unite" (un de : ${STOCK_UNITS.join(", ")}), "conditionnement" (ex: "paquet 500 g" ou null), "prix_unitaire", "emplacement" (un de : ${locIds}).
+
+4. "ignores" : tous les articles NON alimentaires, sacs, remises, promotions, totaux ou lignes ignorées, avec la courte "raison".
+
+Réponds STRICTEMENT avec ce JSON valide :
+{
+  "magasin_detecte": "Carrefour",
+  "total_ticket": 84.50,
+  "prix_coches": [{"i": 0, "libelle_ticket": "COURGETTE VRAC", "prix_unitaire": 2.49, "unite_prix": "kg", "prix_ligne": 1.66, "note": ""}],
+  "variantes": [{"i": 1, "libelle_ticket": "CREME ENTIERE 30%", "nouveau_nom": "Crème liquide entière", "quantite": 20, "unite": "cl", "prix_unitaire": 5.50, "emplacement": "frigo", "note": "Remplace Crème 4 %"}],
+  "hors_liste": [{"libelle_ticket": "YAOURT NATURE X12", "nom": "Yaourts nature", "quantite": 12, "unite": "pièce(s)", "conditionnement": "pack 12 pots", "prix_unitaire": 0.25, "emplacement": "frigo", "note": ""}],
+  "ignores": [{"libelle_ticket": "LESSIVE LIQUIDE", "raison": "Non alimentaire"}]
+}`;
+
+  try {
+    const txt = await callGemini([
+      { text: prompt },
+      { inline_data: { mime_type: _receiptFileMime || "image/jpeg", data: _receiptFileB64 } }
+    ]);
+    const j = parseAiJson(txt);
+
+    const prixCoches = (Array.isArray(j.prix_coches) ? j.prix_coches : [])
+      .filter(x => x && typeof x.i === "number" && checkedItems[x.i])
+      .map(x => {
+        const it = checkedItems[x.i];
+        return {
+          include: true, // Ne modifie pas le stock : uniquement les prix
+          shoppingItemId: it.id,
+          normKey: it.normKey,
+          itemName: it.name,
+          libelle: String(x.libelle_ticket || ""),
+          unitPrice: parseFloat(x.prix_unitaire) > 0 ? Math.round(parseFloat(x.prix_unitaire) * 100) / 100 : (parseFloat(x.prix_ligne) || 0),
+          priceUnit: String(x.unite_prix || (baseOf(it.qty, it.unit).unit === "g" ? "kg" : baseOf(it.qty, it.unit).unit === "ml" ? "L" : "pièce")),
+          linePrice: parseFloat(x.prix_ligne) || null,
+          note: String(x.note || "")
+        };
+      });
+
+    const variantes = (Array.isArray(j.variantes) ? j.variantes : [])
+      .filter(x => x && typeof x.i === "number" && checkedItems[x.i])
+      .map(x => {
+        const oldIt = checkedItems[x.i];
+        const newName = String(x.nouveau_nom || x.libelle_ticket || "").trim();
+        return {
+          include: false, // Décoché par défaut : l'utilisateur valide chaque changement de stock
+          shoppingItemId: oldIt.id,
+          oldNormKey: oldIt.normKey,
+          oldName: oldIt.name,
+          oldQty: oldIt.stockAddedQty || baseOf(oldIt.qty, oldIt.unit).qty,
+          oldBaseUnit: baseOf(oldIt.qty, oldIt.unit).unit,
+          libelle: String(x.libelle_ticket || ""),
+          newName: newName ? newName.charAt(0).toUpperCase() + newName.slice(1) : oldIt.name,
+          qty: parseFloat(x.quantite) > 0 ? parseFloat(x.quantite) : oldIt.qty,
+          unit: STOCK_UNITS.includes(x.unite) ? x.unite : (STOCK_UNITS.includes(oldIt.unit) ? oldIt.unit : "pièce(s)"),
+          unitPrice: parseFloat(x.prix_unitaire) > 0 ? Math.round(parseFloat(x.prix_unitaire) * 100) / 100 : "",
+          loc: stockLocations.some(l => l.id === x.emplacement) ? x.emplacement : guessLocation(newName),
+          note: String(x.note || "")
+        };
+      });
+
+    const horsListe = (Array.isArray(j.hors_liste) ? j.hors_liste : [])
+      .filter(x => x && (x.nom || x.libelle_ticket))
+      .map(x => {
+        const nom = String(x.nom || x.libelle_ticket).trim();
+        return {
+          include: false, // Décoché par défaut : aucun remplissage auto du stock
+          libelle: String(x.libelle_ticket || ""),
+          name: nom.charAt(0).toUpperCase() + nom.slice(1),
+          qty: parseFloat(x.quantite) > 0 ? parseFloat(x.quantite) : 1,
+          unit: STOCK_UNITS.includes(x.unite) ? x.unite : "pièce(s)",
+          variant: typeof x.conditionnement === "string" ? x.conditionnement.trim() : "",
+          unitPrice: parseFloat(x.prix_unitaire) > 0 ? Math.round(parseFloat(x.prix_unitaire) * 100) / 100 : "",
+          loc: stockLocations.some(l => l.id === x.emplacement) ? x.emplacement : guessLocation(nom),
+          note: String(x.note || "")
+        };
+      });
+
+    const ignores = (Array.isArray(j.ignores) ? j.ignores : [])
+      .filter(x => x && (x.libelle_ticket || x.raison))
+      .map(x => ({
+        libelle: String(x.libelle_ticket || "Ligne"),
+        raison: String(x.raison || "Ignoré")
+      }));
+
+    _receiptState = {
+      storeDetected: String(j.magasin_detecte || ""),
+      totalTicket: typeof j.total_ticket === "number" ? j.total_ticket : null,
+      prixCoches,
+      variantes,
+      horsListe,
+      ignores
+    };
+
+    renderReceiptReview();
+    if (footer) footer.classList.remove("hidden");
+    notify("🧾 Ticket analysé : vérifiez les 4 blocs puis validez votre sélection.");
+  } catch (e) {
+    if (body) body.innerHTML = `<div class="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-700 font-bold">❌ Erreur d'analyse : ${escH(e.message)}</div>`;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🤖 Analyser le ticket"; }
+  }
+}
+
+function toggleReceiptSectionAll(section, on) {
+  if (!_receiptState || !Array.isArray(_receiptState[section])) return;
+  _receiptState[section].forEach(r => { r.include = !!on; });
+  renderReceiptReview();
+}
+
+function updateReceiptField(section, idx, field, val) {
+  const row = _receiptState?.[section]?.[idx];
+  if (!row) return;
+  if (field === "include") {
+    row.include = !!val;
+    updateReceiptApplySummary();
+    return;
+  }
+  if (field === "qty") {
+    const n = parseFloat(val);
+    if (!isNaN(n) && n > 0) row.qty = n;
+  } else if (field === "unitPrice") {
+    const n = parseFloat(val);
+    row.unitPrice = (!isNaN(n) && n >= 0) ? Math.round(n * 100) / 100 : "";
+  } else if (field === "name" || field === "newName") {
+    if (String(val || "").trim()) row[field] = String(val).trim();
+  } else {
+    row[field] = val;
+  }
+}
+
+function updateReceiptApplySummary() {
+  const el = document.getElementById("receipt-apply-summary");
+  if (!el || !_receiptState) return;
+  const nPrix = _receiptState.prixCoches.filter(r => r.include).length;
+  const nVar = _receiptState.variantes.filter(r => r.include).length;
+  const nHors = _receiptState.horsListe.filter(r => r.include).length;
+  el.innerHTML = `Sélection : <strong class="text-emerald-700">${nPrix} prix</strong> • <strong class="text-amber-700">${nVar} remplacement(s) stock</strong> • <strong class="text-cyan-700">${nHors} ajout(s) hors-liste</strong>`;
+}
+
+function renderReceiptReview() {
+  const body = document.getElementById("receipt-review-body");
+  if (!body || !_receiptState) return;
+  const { storeDetected, totalTicket, prixCoches, variantes, horsListe, ignores } = _receiptState;
+
+  const headerInfo = (storeDetected || totalTicket !== null)
+    ? `<div class="flex flex-wrap items-center justify-between gap-2 bg-white border border-fuchsia-200 rounded-xl px-3 py-2 text-xs">
+        <span class="font-extrabold text-stone-800">${storeDetected ? `🏪 ${escH(storeDetected)}` : "🧾 Ticket détecté"}</span>
+        ${totalTicket !== null ? `<span class="font-black text-fuchsia-700">Total ticket : ${totalTicket.toFixed(2)} €</span>` : ""}
+      </div>`
+    : "";
+
+  // Bloc 1 : Prix seuls sur articles déjà cochés
+  const blk1 = `
+    <div class="space-y-1.5">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-black uppercase text-emerald-700">1. 💶 Articles déjà cochés → Prix uniquement (${prixCoches.length})</span>
+        ${prixCoches.length ? `<div class="flex gap-1"><button type="button" onclick="toggleReceiptSectionAll('prixCoches', true)" class="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Tout</button><button type="button" onclick="toggleReceiptSectionAll('prixCoches', false)" class="text-[10px] font-bold px-2 py-0.5 rounded bg-stone-200 text-stone-600">Aucun</button></div>` : ""}
+      </div>
+      ${prixCoches.length ? prixCoches.map((r, i) => `
+        <div class="flex flex-wrap items-center gap-2 bg-white border border-emerald-200 rounded-xl p-2 text-xs">
+          <input type="checkbox" ${r.include ? "checked" : ""} onchange="updateReceiptField('prixCoches', ${i}, 'include', this.checked)" class="w-4 h-4 accent-emerald-600 shrink-0">
+          <div class="flex-1 min-w-[130px]">
+            <div class="font-extrabold text-stone-900">${escH(r.itemName)}</div>
+            <div class="text-[10px] text-stone-400">Ticket : ${escH(r.libelle)}${r.linePrice ? ` (${r.linePrice.toFixed(2)} €)` : ""} • <span class="text-emerald-700 font-semibold">prix seul, stock inchangé</span></div>
+          </div>
+          <div class="flex items-center gap-1 shrink-0">
+            <input type="number" step="0.01" min="0" value="${r.unitPrice}" onchange="updateReceiptField('prixCoches', ${i}, 'unitPrice', this.value)" class="w-16 px-1.5 py-1 border border-emerald-300 rounded-lg text-xs font-black text-center bg-emerald-50/40">
+            <span class="text-[10px] font-bold text-stone-500">€/${escH(r.priceUnit)}</span>
+          </div>
+        </div>`).join("") : '<p class="text-[11px] text-stone-400 italic bg-white rounded-xl p-2.5 border border-stone-200">Aucun article coché rapproché sur ce ticket.</p>'}
+    </div>`;
+
+  // Bloc 2 : Variantes & remplacements (décoché par défaut)
+  const blk2 = `
+    <div class="space-y-1.5">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-black uppercase text-amber-700">2. 🔄 Variantes &amp; remplacements détectés (${variantes.length})</span>
+        ${variantes.length ? `<div class="flex gap-1"><button type="button" onclick="toggleReceiptSectionAll('variantes', true)" class="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900">Tout</button><button type="button" onclick="toggleReceiptSectionAll('variantes', false)" class="text-[10px] font-bold px-2 py-0.5 rounded bg-stone-200 text-stone-600">Aucun</button></div>` : ""}
+      </div>
+      ${variantes.length ? variantes.map((r, i) => `
+        <div class="bg-amber-50/50 border border-amber-300 rounded-xl p-2.5 space-y-1.5 text-xs">
+          <div class="flex items-start gap-2">
+            <input type="checkbox" ${r.include ? "checked" : ""} onchange="updateReceiptField('variantes', ${i}, 'include', this.checked)" class="w-4 h-4 mt-0.5 accent-amber-600 shrink-0">
+            <div class="flex-1 min-w-0">
+              <div class="text-[11px] text-stone-600">Coché : <strong class="line-through text-stone-500">${escH(r.oldName)}</strong> → Remplacer dans le stock par :</div>
+              ${r.note ? `<div class="text-[10px] text-amber-800 font-semibold">${escH(r.note)} (${escH(r.libelle)})</div>` : `<div class="text-[10px] text-stone-400">Ticket : ${escH(r.libelle)}</div>`}
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 pl-6">
+            <input type="text" value="${escH(r.newName)}" onchange="updateReceiptField('variantes', ${i}, 'newName', this.value)" class="flex-1 min-w-[120px] px-2 py-1 border border-stone-200 rounded-lg text-xs font-bold bg-white">
+            <input type="number" step="0.1" min="0.1" value="${r.qty}" onchange="updateReceiptField('variantes', ${i}, 'qty', this.value)" class="w-14 px-1.5 py-1 border border-stone-200 rounded-lg text-xs font-black text-center bg-white">
+            <select onchange="updateReceiptField('variantes', ${i}, 'unit', this.value)" class="px-1.5 py-1 border border-stone-200 rounded-lg text-[11px] bg-white">${STOCK_UNITS.map(u => `<option value="${escH(u)}" ${r.unit === u ? "selected" : ""}>${escH(u)}</option>`).join("")}</select>
+            <select onchange="updateReceiptField('variantes', ${i}, 'loc', this.value)" class="px-1.5 py-1 border border-stone-200 rounded-lg text-[11px] bg-white">${stockLocations.map(l => `<option value="${escH(l.id)}" ${r.loc === l.id ? "selected" : ""}>${l.icon} ${escH(l.label)}</option>`).join("")}</select>
+            <input type="number" step="0.01" min="0" value="${r.unitPrice}" placeholder="€" onchange="updateReceiptField('variantes', ${i}, 'unitPrice', this.value)" class="w-14 px-1.5 py-1 border border-stone-200 rounded-lg text-xs font-bold text-center bg-white" title="Prix unitaire €">
+          </div>
+        </div>`).join("") : '<p class="text-[11px] text-stone-400 italic bg-white rounded-xl p-2.5 border border-stone-200">Aucune variante ou remplacement détecté.</p>'}
+    </div>`;
+
+  // Bloc 3 : Achats alimentaires hors-liste (strictement nourriture, décoché par défaut)
+  const blk3 = `
+    <div class="space-y-1.5">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-black uppercase text-cyan-800">3. 🛒 Nourriture hors-liste (${horsListe.length}) — cochez ce que vous voulez ajouter au stock</span>
+        ${horsListe.length ? `<div class="flex gap-1 shrink-0"><button type="button" onclick="toggleReceiptSectionAll('horsListe', true)" class="text-[10px] font-bold px-2 py-0.5 rounded bg-cyan-100 text-cyan-800">Tout</button><button type="button" onclick="toggleReceiptSectionAll('horsListe', false)" class="text-[10px] font-bold px-2 py-0.5 rounded bg-stone-200 text-stone-600">Aucun</button></div>` : ""}
+      </div>
+      ${horsListe.length ? horsListe.map((r, i) => `
+        <div class="bg-white border border-cyan-200 rounded-xl p-2 space-y-1.5 text-xs">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <input type="checkbox" ${r.include ? "checked" : ""} onchange="updateReceiptField('horsListe', ${i}, 'include', this.checked)" class="w-4 h-4 accent-cyan-600 shrink-0">
+            <input type="text" value="${escH(r.name)}" onchange="updateReceiptField('horsListe', ${i}, 'name', this.value)" class="flex-1 min-w-[120px] px-2 py-1 border border-stone-200 rounded-lg text-xs font-bold">
+            <input type="number" step="0.1" min="0.1" value="${r.qty}" onchange="updateReceiptField('horsListe', ${i}, 'qty', this.value)" class="w-14 px-1.5 py-1 border border-stone-200 rounded-lg text-xs font-black text-center">
+            <select onchange="updateReceiptField('horsListe', ${i}, 'unit', this.value)" class="px-1.5 py-1 border border-stone-200 rounded-lg text-[11px] bg-white">${STOCK_UNITS.map(u => `<option value="${escH(u)}" ${r.unit === u ? "selected" : ""}>${escH(u)}</option>`).join("")}</select>
+            <select onchange="updateReceiptField('horsListe', ${i}, 'loc', this.value)" class="px-1.5 py-1 border border-stone-200 rounded-lg text-[11px] bg-white">${stockLocations.map(l => `<option value="${escH(l.id)}" ${r.loc === l.id ? "selected" : ""}>${l.icon} ${escH(l.label)}</option>`).join("")}</select>
+            <input type="number" step="0.01" min="0" value="${r.unitPrice}" placeholder="€" onchange="updateReceiptField('horsListe', ${i}, 'unitPrice', this.value)" class="w-14 px-1.5 py-1 border border-stone-200 rounded-lg text-xs font-bold text-center" title="Prix unitaire €">
+          </div>
+          ${r.libelle ? `<div class="text-[10px] text-stone-400 pl-6">Ticket : ${escH(r.libelle)}${r.variant ? ` • ${escH(r.variant)}` : ""}</div>` : ""}
+        </div>`).join("") : '<p class="text-[11px] text-stone-400 italic bg-white rounded-xl p-2.5 border border-stone-200">Aucun achat alimentaire hors-liste détecté.</p>'}
+    </div>`;
+
+  // Bloc 4 : Ignorés automatiquement (replié)
+  const blk4 = ignores.length ? `
+    <details class="bg-stone-100 border border-stone-200 rounded-xl p-2.5 text-xs">
+      <summary class="font-bold text-stone-500 cursor-pointer select-none">4. 🚫 Ignorés automatiquement (${ignores.length} — non-alimentaire, remises, sacs)</summary>
+      <div class="mt-2 space-y-1 text-[11px] text-stone-500">
+        ${ignores.map(x => `<div class="flex justify-between gap-2 border-t border-stone-200/70 pt-1"><span>${escH(x.libelle)}</span><span class="italic text-stone-400 shrink-0">${escH(x.raison)}</span></div>`).join("")}
+      </div>
+    </details>` : "";
+
+  body.innerHTML = headerInfo + blk1 + blk2 + blk3 + blk4;
+  updateReceiptApplySummary();
+}
+
+function addFoodItemToStockFromReceipt(name, qtyRaw, unitRaw, loc, variant = "") {
+  const b = baseOf(qtyRaw, unitRaw);
+  const normKey = normalizeIngredientKey(name);
+  const ex = stock.find(s => s.normKey === normKey && s.unit === b.unit && (s.loc || "frigo") === loc);
+  if (ex) {
+    ex.qty = Math.round((ex.qty + b.qty) * 10) / 10;
+    if (!ex.packSize) ex.packCount = ex.qty;
+  } else {
+    let qty = b.qty, unit = b.unit;
+    let packFields = variant ? { variant } : {};
+    const pv = variant ? parseVariantPack(variant) : null;
+    if (pv) {
+      const pb = baseOf(pv.size, pv.sizeUnit);
+      const countable = !BASE_UNITS.includes(b.unit);
+      const packCount = Math.round((countable ? b.qty : b.qty / pb.qty) * 10) / 10;
+      qty = Math.round(packCount * pb.qty * 10) / 10;
+      unit = pb.unit;
+      const word = PACK_WORDS.find(w => variant.toLowerCase().startsWith(w.replace(/\(s\)$/, "")));
+      packFields = { variant, packCount, packWord: word || "paquet(s)", packSize: pv.size, packSizeUnit: pv.sizeUnit };
+    }
+    const created = Object.assign({
+      id: Date.now() + Math.random(),
+      normKey,
+      name: name.charAt(0).toUpperCase() + name.slice(1),
+      qty, unit, loc, exp: "", locManual: true
+    }, packFields);
+    ensurePackFields(created);
+    stock.push(created);
+  }
+}
+
+function applyReceiptReview() {
+  if (!_receiptState) { closeReceiptModal(); return; }
+  let nPrix = 0, nVar = 0, nHors = 0;
+
+  // 1. Prix seuls sur articles déjà cochés (zéro modification du stock)
+  _receiptState.prixCoches.filter(r => r.include).forEach(r => {
+    const p = parseFloat(r.unitPrice);
+    if (!isNaN(p) && p >= 0) {
+      itemPrices[r.normKey] = Math.round(p * 100) / 100;
+      nPrix++;
+    }
+  });
+
+  // 2. Variantes & remplacements dans le stock
+  _receiptState.variantes.filter(r => r.include).forEach(r => {
+    // Retire l'ancien produit erroné qui avait été ajouté au stock lors du cochage
+    const oldIdx = stock.findIndex(s => s.normKey === r.oldNormKey && s.unit === r.oldBaseUnit);
+    if (oldIdx >= 0) {
+      stock[oldIdx].qty = Math.round((stock[oldIdx].qty - (parseFloat(r.oldQty) || 0)) * 10) / 10;
+      if (stock[oldIdx].qty <= 0) stock.splice(oldIdx, 1);
+      else if (typeof syncStockPackCountAfterDeduct === "function") syncStockPackCountAfterDeduct(stock[oldIdx]);
+    }
+    // Ajoute le vrai produit acheté au stock
+    addFoodItemToStockFromReceipt(r.newName, r.qty, r.unit, r.loc, "");
+    const newNorm = normalizeIngredientKey(r.newName);
+    const p = parseFloat(r.unitPrice);
+    if (!isNaN(p) && p >= 0) {
+      itemPrices[newNorm] = Math.round(p * 100) / 100;
+      nPrix++;
+    }
+    // Met aussi à jour la ligne correspondante dans shoppingList pour garder la cohérence
+    const shopIt = shoppingList.find(x => String(x.id) === String(r.shoppingItemId));
+    if (shopIt) {
+      shopIt.name = r.newName;
+      shopIt.normKey = newNorm;
+      shopIt.qty = r.qty;
+      shopIt.unit = r.unit;
+      shopIt.stockAddedQty = baseOf(r.qty, r.unit).qty;
+    }
+    nVar++;
+  });
+
+  // 3. Achats alimentaires hors-liste sélectionnés manuellement
+  _receiptState.horsListe.filter(r => r.include).forEach(r => {
+    addFoodItemToStockFromReceipt(r.name, r.qty, r.unit, r.loc, r.variant || "");
+    const p = parseFloat(r.unitPrice);
+    if (!isNaN(p) && p >= 0) {
+      itemPrices[normalizeIngredientKey(r.name)] = Math.round(p * 100) / 100;
+      nPrix++;
+    }
+    nHors++;
+  });
+
+  if (nPrix) saveItemPrices();
+  if (nVar || nHors) saveStock();
+  if (nVar) saveShoppingList();
+
+  renderShoppingList();
+  renderStockAll();
+  _receiptState = null;
+  closeReceiptModal();
+
+  if (nPrix || nVar || nHors) {
+    notify(`🧾 Ticket appliqué : ${nPrix} prix • ${nVar} variante(s) remplacée(s) • ${nHors} ajout(s) au stock.`);
+  } else {
+    notify("Aucune ligne sélectionnée : aucune modification effectuée.");
+  }
+}
