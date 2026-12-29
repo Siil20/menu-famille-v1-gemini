@@ -312,6 +312,7 @@
             <button onclick="togglePasteBox()" class="bg-purple-50 text-purple-700 border border-purple-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-purple-100"><i class="fas fa-paste mr-1"></i> Coller liste</button>
             <button onclick="runAiSort()" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-indigo-100"><i class="fas fa-wand-magic-sparkles mr-1"></i> Tri &amp; propositions IA</button>
             <button onclick="openReceiptModal()" class="bg-fuchsia-600 text-white px-3 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-700 shadow-xs"><i class="fas fa-receipt mr-1"></i> Scanner ticket</button>
+            <button onclick="openHarmonizeModal()" class="bg-purple-50 text-purple-700 border border-purple-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-purple-100"><i class="fas fa-object-group mr-1"></i> Harmoniser</button>
             <button onclick="openPrefsFromCourses()" class="bg-stone-100 text-stone-600 border border-stone-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-stone-200"><i class="fas fa-tags mr-1"></i> Affectations</button>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
@@ -467,7 +468,7 @@
               <button type="button" onclick="toggleConfigBox('ai-config-box', this)" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-stone-100 text-stone-700 hover:bg-stone-200 border border-stone-200">⚙️ Modifier</button>
             </div>
           </div>
-          <p class="text-xs text-stone-600">Sert au tri/rapprochement stock-courses, scan photo/PDF, import recette par photo et substitutions en cuisine.</p>
+          <p class="text-xs text-stone-600">Sert au tri/rapprochement stock-courses, scan photo/PDF, import recette par photo et substitutions en cuisine. La clé reste sur cet appareil.</p>
 
           <div id="ai-config-box" class="hidden pt-2 border-t border-fuchsia-100 space-y-2">
             <div class="flex flex-wrap gap-2 items-center">
@@ -486,6 +487,24 @@
           </div>
           <p class="text-xs text-stone-600">Magasin et rayon mémorisés par produit (synchronisés sur tous les téléphones).</p>
           <div id="prefs-panel" class="hidden space-y-3 max-h-96 overflow-y-auto"></div>
+        </section>
+
+        <section class="bg-white p-5 rounded-2xl border border-purple-200 shadow-xs space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-2">
+            <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-object-group text-purple-500 mr-2"></i> Harmonisation des noms</h3>
+            <button type="button" onclick="toggleHarmonizePasteBox()" class="bg-stone-100 text-stone-700 px-3 py-1.5 rounded-lg text-xs font-bold border border-stone-200 hover:bg-stone-200">Coller un JSON</button>
+          </div>
+          <p class="text-xs text-stone-600">Regroupe les noms proches (ex. « tomates » / « tomate ») pour les <b>listes de courses uniquement</b> : les noms dans vos plats ne changent pas. Les variantes à ne pas confondre (oignons rouges ≠ oignons, steaks individuels ≠ vrac, riz basmati ≠ arborio) sont préservées.</p>
+          <div id="alias-status" class="text-xs"></div>
+          <button type="button" onclick="openHarmonizeModal()" class="w-full bg-purple-600 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-purple-700"><i class="fas fa-wand-magic-sparkles mr-1"></i> Analyser les noms similaires</button>
+          <div id="harmonize-paste-box" class="hidden space-y-2">
+            <textarea id="harmonize-json" rows="6" placeholder='[{"nom":"Tomates","variantes":["tomate","Tomates fraîches"]}]' class="w-full p-2.5 border border-stone-200 rounded-xl text-[11px] font-mono bg-stone-50 outline-none focus:border-purple-400"></textarea>
+            <label class="flex items-center gap-2 text-[11px] font-bold text-stone-700">
+              <input type="checkbox" id="harm-json-rename-meals" class="accent-purple-600 w-4 h-4">
+              Renommer aussi dans les plats (sinon courses uniquement)
+            </label>
+            <button type="button" onclick="applyHarmonizeJson()" class="w-full bg-purple-600 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-purple-700">Appliquer le JSON</button>
+          </div>
         </section>
 
         <!-- Import Recipe Keeper + Réinitialisation ciblée des plats -->
@@ -673,7 +692,7 @@
 
   <!-- ==================== MODALE 4 : REVUE AVANT GÉNÉRATION COURSES ==================== -->
   <div id="gen-review-modal" class="hidden fixed inset-0 bg-stone-900/60 z-[60] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
-    <div class="bg-white w-full md:max-w-lg rounded-t-3xl md:rounded-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+    <div class="bg-white w-full md:max-w-2xl rounded-t-3xl md:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
       <div class="p-4 border-b border-stone-200 flex items-center justify-between bg-stone-50">
         <div>
           <div class="text-[10px] font-black uppercase text-emerald-600">Revue avant génération</div>
@@ -817,6 +836,34 @@
         <div class="flex gap-2">
           <button type="button" onclick="closeReceiptModal()" class="flex-1 bg-stone-200 text-stone-700 py-2.5 rounded-xl text-xs font-bold hover:bg-stone-300">Annuler</button>
           <button type="button" onclick="applyReceiptReview()" class="flex-[2] bg-emerald-600 text-white py-2.5 rounded-xl text-xs font-extrabold hover:bg-emerald-700 shadow-xs">✓ Appliquer la sélection</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODALE 10 : HARMONISATION DES NOMS (REPRISE DE V8, CORRIGÉE) ==================== -->
+  <div id="harmonize-modal" class="hidden fixed inset-0 bg-stone-900/60 z-[70] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
+    <div class="bg-white w-full md:max-w-lg rounded-t-3xl md:rounded-2xl shadow-2xl max-h-[88vh] flex flex-col overflow-hidden">
+      <div class="px-4 py-3 border-b border-stone-200 flex items-center justify-between bg-stone-50">
+        <div>
+          <h3 class="font-black text-sm text-stone-800">🧬 Harmonisation des noms</h3>
+          <p class="text-[11px] text-stone-500">Regroupements pour les courses — vos plats restent inchangés (optionnel)</p>
+        </div>
+        <button type="button" onclick="closeHarmonizeModal()" class="w-8 h-8 rounded-full bg-stone-200 text-stone-700 font-bold shrink-0">✕</button>
+      </div>
+      <div id="harmonize-list" class="flex-1 p-3 space-y-2 overflow-y-auto bg-stone-50"></div>
+      <div class="p-3 border-t border-stone-200 bg-white space-y-2">
+        <div class="flex gap-2">
+          <button type="button" onclick="toggleHarmonizeAll(true)" class="flex-1 bg-purple-50 border border-purple-200 rounded-lg py-1.5 text-[11px] font-bold text-purple-800">Tout cocher</button>
+          <button type="button" onclick="toggleHarmonizeAll(false)" class="flex-1 bg-stone-100 border border-stone-200 rounded-lg py-1.5 text-[11px] font-bold text-stone-600">Tout décocher</button>
+        </div>
+        <label class="flex items-center gap-2 text-[11px] font-bold text-stone-700">
+          <input type="checkbox" id="harm-rename-meals" class="accent-purple-600 w-4 h-4">
+          Renommer aussi dans les plats (sinon courses uniquement)
+        </label>
+        <div class="flex gap-2">
+          <button type="button" onclick="closeHarmonizeModal()" class="flex-1 bg-stone-200 text-stone-700 py-2.5 rounded-xl text-xs font-bold hover:bg-stone-300">Annuler</button>
+          <button type="button" onclick="applyHarmonize()" class="flex-1 bg-purple-600 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-purple-700">Appliquer</button>
         </div>
       </div>
     </div>
