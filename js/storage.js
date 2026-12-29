@@ -163,6 +163,11 @@ let stock = safeJsonParse("g1_stock", []);
 let stockLocations = safeJsonParse("g1_stockLocations", DEFAULT_STOCK_LOCATIONS.map(l => ({ ...l })));
 let vacationMode = safeJsonParse("g1_vacationMode", false);
 let randomRules = Object.assign({}, DEFAULT_RANDOM_RULES, safeJsonParse("g1_randomRules", {}));
+let aliasGroups = safeJsonParse("g1_aliasGroups", []);
+if (!Array.isArray(aliasGroups)) aliasGroups = [];
+else aliasGroups = sanitizeAliasGroups(aliasGroups);
+let unitPrefs = safeJsonParse("g1_unitPrefs", {});
+if (!unitPrefs || typeof unitPrefs !== "object" || Array.isArray(unitPrefs)) unitPrefs = {};
 
 let mealPhotos = safeJsonParse("g1_mealPhotos", {});
 let recipeDetails = safeJsonParse("g1_recipeDetails", {});
@@ -190,6 +195,36 @@ function saveStock() { markLocalWrite(); safeStorage.setItem("g1_stock", JSON.st
 function saveStockLocations() { markLocalWrite(); safeStorage.setItem("g1_stockLocations", JSON.stringify(stockLocations)); syncToCloud(); }
 function saveVacationMode() { markLocalWrite(); safeStorage.setItem("g1_vacationMode", JSON.stringify(vacationMode)); syncToCloud(); }
 function saveRandomRules() { markLocalWrite(); safeStorage.setItem("g1_randomRules", JSON.stringify(randomRules)); syncToCloud(); }
+function saveAliasGroups() { markLocalWrite(); safeStorage.setItem("g1_aliasGroups", JSON.stringify(aliasGroups)); syncToCloud(); }
+function saveUnitPrefs() { markLocalWrite(); safeStorage.setItem("g1_unitPrefs", JSON.stringify(unitPrefs)); syncToCloud(); }
+
+function sanitizeAliasGroups(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .filter(g => g && typeof g === "object" && (g.canonKey || g.nom))
+    .map(g => {
+      const nom = String(g.nom || g.canonKey || "").trim();
+      const canonKey = normalizeIngredientKey(g.canonKey || nom);
+      const variantes = Array.isArray(g.variantes) ? [...new Set(g.variantes.map(v => String(v || "").trim()).filter(Boolean))] : [];
+      const keysSet = new Set();
+      if (Array.isArray(g.keys)) g.keys.forEach(k => { const nk = normalizeIngredientKey(k); if (nk && nk !== canonKey) keysSet.add(nk); });
+      variantes.forEach(v => { const nk = normalizeIngredientKey(v); if (nk && nk !== canonKey) keysSet.add(nk); });
+      return { nom: nom || canonKey, canonKey, variantes, keys: [...keysSet] };
+    })
+    .filter(g => g.canonKey && g.keys.length > 0);
+}
+
+function aliasLookup(normKey) {
+  const nk = normalizeIngredientKey(normKey);
+  if (!nk || !Array.isArray(aliasGroups) || !aliasGroups.length) return null;
+  for (let i = 0; i < aliasGroups.length; i++) {
+    const g = aliasGroups[i];
+    if (!g || !g.canonKey) continue;
+    if (g.canonKey === nk) return { key: g.canonKey, nom: g.nom || g.canonKey };
+    if (Array.isArray(g.keys) && g.keys.indexOf(nk) !== -1) return { key: g.canonKey, nom: g.nom || g.canonKey };
+  }
+  return null;
+}
 
 function fixStockNormKeys() {
   let changed = false;
@@ -371,6 +406,8 @@ function connectFirebase(cfg, familyId) {
           if (data.randomRules && typeof data.randomRules === "object") {
             randomRules = Object.assign({}, DEFAULT_RANDOM_RULES, data.randomRules);
           }
+          if (Array.isArray(data.aliasGroups)) aliasGroups = sanitizeAliasGroups(data.aliasGroups);
+          if (data.unitPrefs && typeof data.unitPrefs === "object" && !Array.isArray(data.unitPrefs)) unitPrefs = data.unitPrefs;
 
           safeStorage.setItem("g1_meals", JSON.stringify(meals));
           safeStorage.setItem("g1_weeks", JSON.stringify(weeksData));
@@ -388,6 +425,8 @@ function connectFirebase(cfg, familyId) {
           safeStorage.setItem("g1_stockLocations", JSON.stringify(stockLocations));
           safeStorage.setItem("g1_vacationMode", JSON.stringify(vacationMode));
           safeStorage.setItem("g1_randomRules", JSON.stringify(randomRules));
+          safeStorage.setItem("g1_aliasGroups", JSON.stringify(aliasGroups));
+          safeStorage.setItem("g1_unitPrefs", JSON.stringify(unitPrefs));
 
           if (typeof populateStoreSelects === "function") populateStoreSelects();
           if (typeof renderAll === "function") renderAll();
@@ -446,7 +485,7 @@ function syncToCloud() {
     meals, weeksData, startDate, defaultGuests,
     shoppingList, recurringGroups, shoppingHistory,
     productPrefs, manualQtyOverrides, itemPrices,
-    stores, aislesConfig, stock, stockLocations, vacationMode, randomRules,
+    stores, aislesConfig, stock, stockLocations, vacationMode, randomRules, aliasGroups, unitPrefs, unitPrefs,
     updatedAt: new Date().toISOString()
   };
   // Nettoyage des éventuels undefined + update() qui remplace intégralement chaque map racine
@@ -485,7 +524,7 @@ function snapshotDaily() {
   try {
     const today = localISODate(new Date());
     const snaps = safeJsonParse("g1_dailySnapshots", {});
-    snaps[today] = { at: new Date().toISOString(), meals, weeksData, shoppingList, aislesConfig, stock };
+    snaps[today] = { at: new Date().toISOString(), meals, weeksData, shoppingList, aislesConfig, stock, aliasGroups, unitPrefs };
     Object.keys(snaps).sort().reverse().slice(7).forEach(k => delete snaps[k]);
     safeStorage.setItem("g1_dailySnapshots", JSON.stringify(snaps));
   } catch (e) {}
@@ -504,7 +543,9 @@ function restoreLatestSnapshot() {
   if (Array.isArray(s.shoppingList)) shoppingList = s.shoppingList;
   if (s.aislesConfig) aislesConfig = s.aislesConfig;
   if (Array.isArray(s.stock)) stock = s.stock;
-  saveMeals(); saveWeeks(); saveShoppingList(); saveAislesConfig(); saveStock();
+  if (Array.isArray(s.aliasGroups)) aliasGroups = sanitizeAliasGroups(s.aliasGroups);
+  if (s.unitPrefs && typeof s.unitPrefs === "object" && !Array.isArray(s.unitPrefs)) unitPrefs = s.unitPrefs;
+  saveMeals(); saveWeeks(); saveShoppingList(); saveAislesConfig(); saveStock(); saveAliasGroups(); saveUnitPrefs();
   renderAll();
   notify(`⏪ Snapshot du ${keys[0]} restauré.`);
 }
@@ -514,7 +555,7 @@ function exportData() {
     version: "g1", meals, weeksData, startDate, defaultGuests,
     shoppingList, recurringGroups, shoppingHistory,
     productPrefs, manualQtyOverrides, itemPrices,
-    stores, aislesConfig, stock, stockLocations, vacationMode, randomRules
+    stores, aislesConfig, stock, stockLocations, vacationMode, randomRules, aliasGroups
   };
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
@@ -549,11 +590,13 @@ function importData(e) {
       if (d.randomRules && typeof d.randomRules === "object") {
         randomRules = Object.assign({}, DEFAULT_RANDOM_RULES, d.randomRules);
       }
+      if (Array.isArray(d.aliasGroups)) aliasGroups = sanitizeAliasGroups(d.aliasGroups);
+      if (d.unitPrefs && typeof d.unitPrefs === "object" && !Array.isArray(d.unitPrefs)) unitPrefs = d.unitPrefs;
 
       saveMeals(); saveWeeks(); saveShoppingList(); saveRecurring();
       saveHistory(); saveProductPrefs(); saveManualOverrides(); saveItemPrices();
       saveStores(); saveAislesConfig(); saveStock(); saveStockLocations();
-      saveVacationMode(); saveRandomRules();
+      saveVacationMode(); saveRandomRules(); saveAliasGroups(); saveUnitPrefs();
       safeStorage.setItem("g1_startDate", startDate);
       safeStorage.setItem("g1_defaultGuests", String(defaultGuests));
       if (typeof populateStoreSelects === "function") populateStoreSelects();
@@ -568,7 +611,7 @@ function importSettingsAndStockOnly(e) {
   const file = e.target.files[0];
   if (!file) return;
   e.target.value = "";
-  if (!confirm("Importer uniquement Stock, Lieux, Enseignes/Rayons, Récurrents, Affectations et Prix ?")) return;
+  if (!confirm("Importer uniquement Stock, Lieux, Enseignes/Rayons, Récurrents, Affectations, Regroupements et Prix ?")) return;
   const r = new FileReader();
   r.onload = (ev) => {
     try {
@@ -580,6 +623,8 @@ function importSettingsAndStockOnly(e) {
       if (Array.isArray(d.recurringGroups)) { recurringGroups = d.recurringGroups; saveRecurring(); }
       if (d.productPrefs) { productPrefs = d.productPrefs; saveProductPrefs(); }
       if (d.itemPrices) { itemPrices = d.itemPrices; saveItemPrices(); }
+      if (Array.isArray(d.aliasGroups)) { aliasGroups = sanitizeAliasGroups(d.aliasGroups); saveAliasGroups(); }
+      if (d.unitPrefs && typeof d.unitPrefs === "object" && !Array.isArray(d.unitPrefs)) { unitPrefs = d.unitPrefs; saveUnitPrefs(); }
       if (typeof populateStoreSelects === "function") populateStoreSelects();
       renderAll();
       notify("✅ Stock, rayons, récurrents et affectations importés (plats intacts).");
