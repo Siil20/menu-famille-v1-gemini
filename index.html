@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- Menu Famille V1.1-harm-multimag-2026-12-29 -->
 <html lang="fr">
 <head>
   <meta charset="UTF-8">
@@ -312,7 +313,7 @@
             <button onclick="togglePasteBox()" class="bg-purple-50 text-purple-700 border border-purple-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-purple-100"><i class="fas fa-paste mr-1"></i> Coller liste</button>
             <button onclick="runAiSort()" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-indigo-100"><i class="fas fa-wand-magic-sparkles mr-1"></i> Tri &amp; propositions IA</button>
             <button onclick="openReceiptModal()" class="bg-fuchsia-600 text-white px-3 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-700 shadow-xs"><i class="fas fa-receipt mr-1"></i> Scanner ticket</button>
-            <button onclick="openHarmonizeModal()" class="bg-purple-50 text-purple-700 border border-purple-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-purple-100"><i class="fas fa-object-group mr-1"></i> Harmoniser</button>
+            <button onclick="openHarmonizeModal('list')" id="btn-harmonize-list" title="Repérer doublons, conflits multi-magasins, noms proches, unités mixtes et anomalies dans la liste actuelle" class="bg-purple-50 text-purple-700 border border-purple-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-purple-100"><i class="fas fa-object-group mr-1"></i> Harmoniser<span id="harmonize-list-badge" class="hidden ml-1 bg-purple-600 text-white px-1.5 py-0.2 rounded-full text-[10px]">0</span></button>
             <button onclick="openPrefsFromCourses()" class="bg-stone-100 text-stone-600 border border-stone-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-stone-200"><i class="fas fa-tags mr-1"></i> Affectations</button>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
@@ -351,6 +352,8 @@
           <button onclick="addQuickShoppingItem()" class="bg-orange-500 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-orange-600">+ Ajouter</button>
         </div>
       </div>
+
+      <div id="relocate-alert-banner" class="hidden bg-purple-50 border-2 border-purple-300 rounded-2xl p-3 text-xs text-purple-950 flex flex-wrap items-center justify-between gap-2"></div>
 
       <div id="stores-columns" class="grid grid-cols-1 lg:grid-cols-2 gap-6"></div>
 
@@ -494,9 +497,9 @@
             <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-object-group text-purple-500 mr-2"></i> Harmonisation des noms</h3>
             <button type="button" onclick="toggleHarmonizePasteBox()" class="bg-stone-100 text-stone-700 px-3 py-1.5 rounded-lg text-xs font-bold border border-stone-200 hover:bg-stone-200">Coller un JSON</button>
           </div>
-          <p class="text-xs text-stone-600">Regroupe les noms proches (ex. « tomates » / « tomate ») pour les <b>listes de courses uniquement</b> : les noms dans vos plats ne changent pas. Les variantes à ne pas confondre (oignons rouges ≠ oignons, steaks individuels ≠ vrac, riz basmati ≠ arborio) sont préservées.</p>
+          <p class="text-xs text-stone-600">Lors de la génération des courses (et via le bouton <b>Harmoniser</b> de l'onglet Courses), l'appli repère automatiquement les doublons, noms proches, unités mixtes et anomalies des ingrédients <b>à acheter</b>. Ici, gérez les regroupements mémorisés ou analysez toute la bibliothèque.</p>
           <div id="alias-status" class="text-xs"></div>
-          <button type="button" onclick="openHarmonizeModal()" class="w-full bg-purple-600 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-purple-700"><i class="fas fa-wand-magic-sparkles mr-1"></i> Analyser les noms similaires</button>
+          <button type="button" onclick="openHarmonizeModal('library')" class="w-full bg-purple-600 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-purple-700"><i class="fas fa-wand-magic-sparkles mr-1"></i> Analyser toute la bibliothèque</button>
           <div id="harmonize-paste-box" class="hidden space-y-2">
             <textarea id="harmonize-json" rows="6" placeholder='[{"nom":"Tomates","variantes":["tomate","Tomates fraîches"]}]' class="w-full p-2.5 border border-stone-200 rounded-xl text-[11px] font-mono bg-stone-50 outline-none focus:border-purple-400"></textarea>
             <label class="flex items-center gap-2 text-[11px] font-bold text-stone-700">
@@ -690,31 +693,38 @@
     </div>
   </div>
 
-  <!-- ==================== MODALE 4 : REVUE AVANT GÉNÉRATION COURSES ==================== -->
+  <!-- ==================== MODALE 4 : REVUE AVANT GÉNÉRATION COURSES (3 ÉTAPES) ==================== -->
   <div id="gen-review-modal" class="hidden fixed inset-0 bg-stone-900/60 z-[60] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
-    <div class="bg-white w-full md:max-w-2xl rounded-t-3xl md:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
-      <div class="p-4 border-b border-stone-200 flex items-center justify-between bg-stone-50">
-        <div>
-          <div class="text-[10px] font-black uppercase text-emerald-600">Revue avant génération</div>
-          <h3 class="font-extrabold text-base text-stone-900">🛒 Que mettre dans la liste ?</h3>
+    <div class="bg-white w-full md:max-w-3xl rounded-t-3xl md:rounded-2xl max-h-[93vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="px-4 py-3 border-b border-stone-200 flex items-center justify-between bg-stone-50">
+        <div class="min-w-0">
+          <div class="text-[10px] font-black uppercase text-emerald-600">Génération de la liste de courses</div>
+          <h3 class="font-extrabold text-base text-stone-900 truncate">🛒 Répartir, harmoniser &amp; valider</h3>
           <p id="gen-review-subtitle" class="text-[10px] text-stone-500"></p>
           <div class="flex items-center gap-1.5 mt-1">
-            <button id="gr-mode-complete-btn" onclick="rerunGenReview('complete')" class="text-[10px] font-black px-2 py-0.5 rounded-full border border-emerald-300 bg-emerald-50 text-emerald-700">➕ Compléter</button>
-            <button id="gr-mode-replace-btn" onclick="rerunGenReview('replace')" class="text-[10px] font-black px-2 py-0.5 rounded-full border border-stone-200 bg-white text-stone-400">🔄 Remplacer</button>
+            <button type="button" id="gr-mode-complete-btn" onclick="rerunGenReview('complete')" class="text-[10px] font-black px-2 py-0.5 rounded-full border border-emerald-300 bg-emerald-50 text-emerald-700">➕ Compléter</button>
+            <button type="button" id="gr-mode-replace-btn" onclick="rerunGenReview('replace')" class="text-[10px] font-black px-2 py-0.5 rounded-full border border-stone-200 bg-white text-stone-400">🔄 Remplacer</button>
           </div>
         </div>
-        <button onclick="cancelGenReview()" class="w-8 h-8 rounded-full bg-stone-200 text-stone-700 font-bold">✕</button>
+        <button type="button" onclick="cancelGenReview()" class="w-8 h-8 rounded-full bg-stone-200 text-stone-700 font-bold shrink-0">✕</button>
       </div>
-      <div id="gen-review-list" class="flex-1 overflow-y-auto p-3 space-y-2 bg-stone-50"></div>
-      <div class="p-3 border-t border-stone-200 bg-stone-50 space-y-2">
-        <div class="flex gap-2">
-          <button onclick="grToggleAllBuy(true)" class="flex-1 bg-white border border-stone-200 rounded-lg py-1.5 text-[11px] font-bold text-stone-600">Tout acheter</button>
-          <button onclick="grToggleAllBuy(false)" class="flex-1 bg-white border border-stone-200 rounded-lg py-1.5 text-[11px] font-bold text-stone-600">Rien acheter</button>
-          <button onclick="grToggleAllStock(false)" class="flex-1 bg-white border border-stone-200 rounded-lg py-1.5 text-[11px] font-bold text-stone-600">Ignorer le stock</button>
+      <!-- Barre d'étapes 1 -> 2 -> 3 -->
+      <div class="px-3 py-2 border-b border-stone-200 bg-white grid grid-cols-3 gap-1.5">
+        <button type="button" id="gr-step-btn-1" onclick="setGenReviewStep(1)" class="py-1.5 px-2 rounded-xl text-[11px] font-extrabold border border-orange-400 bg-orange-500 text-white transition truncate">1. Magasins</button>
+        <button type="button" id="gr-step-btn-2" onclick="setGenReviewStep(2)" class="py-1.5 px-2 rounded-xl text-[11px] font-bold border border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100 transition truncate">2. Harmoniser</button>
+        <button type="button" id="gr-step-btn-3" onclick="setGenReviewStep(3)" class="py-1.5 px-2 rounded-xl text-[11px] font-bold border border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100 transition truncate">3. Valider</button>
+      </div>
+      <div id="gen-review-list" class="flex-1 overflow-y-auto p-3 space-y-2.5 bg-stone-50"></div>
+      <div class="p-3 border-t border-stone-200 bg-white space-y-2">
+        <div id="gen-review-bulk-btns" class="hidden flex gap-2">
+          <button type="button" onclick="grToggleAllBuy(true)" class="flex-1 bg-stone-50 border border-stone-200 rounded-lg py-1.5 text-[11px] font-bold text-stone-600">Tout acheter</button>
+          <button type="button" onclick="grToggleAllBuy(false)" class="flex-1 bg-stone-50 border border-stone-200 rounded-lg py-1.5 text-[11px] font-bold text-stone-600">Rien acheter</button>
+          <button type="button" onclick="grToggleAllStock(false)" class="flex-1 bg-stone-50 border border-stone-200 rounded-lg py-1.5 text-[11px] font-bold text-stone-600">Ignorer le stock</button>
         </div>
         <div class="flex gap-2">
-          <button onclick="cancelGenReview()" class="flex-1 bg-stone-200 text-stone-700 py-2.5 rounded-xl text-xs font-bold hover:bg-stone-300">Annuler</button>
-          <button onclick="applyGenReview()" class="flex-[2] bg-emerald-600 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-emerald-700">✓ Valider la liste</button>
+          <button type="button" id="gr-footer-back-btn" onclick="cancelGenReview()" class="flex-1 bg-stone-200 text-stone-700 py-2.5 rounded-xl text-xs font-bold hover:bg-stone-300">Annuler</button>
+          <button type="button" id="gr-footer-next-btn" onclick="advanceGenReviewStep()" class="hidden flex-[1.5] bg-purple-600 text-white py-2.5 rounded-xl text-xs font-extrabold hover:bg-purple-700">Suivant →</button>
+          <button type="button" id="gr-footer-apply-btn" onclick="applyGenReview()" class="flex-[1.5] bg-emerald-600 text-white py-2.5 rounded-xl text-xs font-extrabold hover:bg-emerald-700">✓ Valider la liste</button>
         </div>
       </div>
     </div>
@@ -841,29 +851,37 @@
     </div>
   </div>
 
-  <!-- ==================== MODALE 10 : HARMONISATION DES NOMS (REPRISE DE V8, CORRIGÉE) ==================== -->
+  <!-- ==================== MODALE 10 : HARMONISATION (LISTE DE COURSES & BIBLIOTHÈQUE) ==================== -->
   <div id="harmonize-modal" class="hidden fixed inset-0 bg-stone-900/60 z-[70] flex items-end md:items-center justify-center p-0 md:p-4 no-print">
-    <div class="bg-white w-full md:max-w-lg rounded-t-3xl md:rounded-2xl shadow-2xl max-h-[88vh] flex flex-col overflow-hidden">
+    <div class="bg-white w-full md:max-w-2xl rounded-t-3xl md:rounded-2xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden">
       <div class="px-4 py-3 border-b border-stone-200 flex items-center justify-between bg-stone-50">
         <div>
-          <h3 class="font-black text-sm text-stone-800">🧬 Harmonisation des noms</h3>
-          <p class="text-[11px] text-stone-500">Regroupements pour les courses — vos plats restent inchangés (optionnel)</p>
+          <h3 class="font-black text-sm text-stone-800">🧬 Harmoniser &amp; vérifier</h3>
+          <p id="harm-modal-subtitle" class="text-[11px] text-stone-500">Repère les doublons, conflits entre magasins, noms différents, unités mixtes et anomalies — vos plats restent intacts par défaut.</p>
         </div>
-        <button type="button" onclick="closeHarmonizeModal()" class="w-8 h-8 rounded-full bg-stone-200 text-stone-700 font-bold shrink-0">✕</button>
+        <button type="button" onclick="cancelHarmonizeModal()" class="w-8 h-8 rounded-full bg-stone-200 text-stone-700 font-bold shrink-0">✕</button>
       </div>
-      <div id="harmonize-list" class="flex-1 p-3 space-y-2 overflow-y-auto bg-stone-50"></div>
+      <div class="px-3 py-2 border-b border-stone-200 bg-white flex gap-1.5">
+        <button type="button" id="harm-tab-list" onclick="switchHarmonizeScope('list')" class="flex-1 py-1.5 rounded-xl text-xs font-extrabold border border-purple-300 bg-purple-600 text-white">🛒 Cette liste (<span id="harm-tab-list-count">0</span>)</button>
+        <button type="button" id="harm-tab-library" onclick="switchHarmonizeScope('library')" class="flex-1 py-1.5 rounded-xl text-xs font-bold border border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100">📚 Toute la bibliothèque</button>
+      </div>
+      <div id="harmonize-list" class="flex-1 p-3 space-y-2.5 overflow-y-auto bg-stone-50"></div>
       <div class="p-3 border-t border-stone-200 bg-white space-y-2">
-        <div class="flex gap-2">
+        <div id="harm-lib-actions" class="hidden flex gap-2">
           <button type="button" onclick="toggleHarmonizeAll(true)" class="flex-1 bg-purple-50 border border-purple-200 rounded-lg py-1.5 text-[11px] font-bold text-purple-800">Tout cocher</button>
           <button type="button" onclick="toggleHarmonizeAll(false)" class="flex-1 bg-stone-100 border border-stone-200 rounded-lg py-1.5 text-[11px] font-bold text-stone-600">Tout décocher</button>
         </div>
+        <label id="harm-remember-wrap" class="flex items-center gap-2 text-[11px] font-bold text-purple-800">
+          <input type="checkbox" id="harm-remember-aliases" checked class="accent-purple-600 w-4 h-4">
+          Mémoriser ces regroupements pour les prochaines courses
+        </label>
         <label class="flex items-center gap-2 text-[11px] font-bold text-stone-700">
           <input type="checkbox" id="harm-rename-meals" class="accent-purple-600 w-4 h-4">
-          Renommer aussi dans les plats (sinon courses uniquement)
+          <span id="harm-rename-label">Appliquer aussi les renommages / corrections dans les recettes (sinon courses uniquement)</span>
         </label>
         <div class="flex gap-2">
-          <button type="button" onclick="closeHarmonizeModal()" class="flex-1 bg-stone-200 text-stone-700 py-2.5 rounded-xl text-xs font-bold hover:bg-stone-300">Annuler</button>
-          <button type="button" onclick="applyHarmonize()" class="flex-1 bg-purple-600 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-purple-700">Appliquer</button>
+          <button type="button" id="harm-cancel-btn" onclick="cancelHarmonizeModal()" class="flex-1 bg-stone-200 text-stone-700 py-2.5 rounded-xl text-xs font-bold hover:bg-stone-300">Annuler</button>
+          <button type="button" id="harm-apply-btn" onclick="applyHarmonize()" class="flex-[2] bg-purple-600 text-white py-2.5 rounded-xl text-xs font-bold hover:bg-purple-700">✓ Appliquer à la liste</button>
         </div>
       </div>
     </div>
