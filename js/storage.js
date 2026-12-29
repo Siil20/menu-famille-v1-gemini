@@ -441,13 +441,24 @@ function syncToCloud() {
   if (!db || isApplyingRemoteUpdate) return;
   if (!cloudEverConnected) { pendingCloudPush = true; return; }
   const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
-  db.collection("families").doc(familyId).set({
+  const docRef = db.collection("families").doc(familyId);
+  const rawPayload = {
     meals, weeksData, startDate, defaultGuests,
     shoppingList, recurringGroups, shoppingHistory,
     productPrefs, manualQtyOverrides, itemPrices,
     stores, aislesConfig, stock, stockLocations, vacationMode, randomRules,
     updatedAt: new Date().toISOString()
-  }, { merge: true }).catch(err => {
+  };
+  // Nettoyage des éventuels undefined + update() qui remplace intégralement chaque map racine
+  // (weeksData, productPrefs, itemPrices, manualQtyOverrides, aislesConfig) afin que les
+  // clés supprimées soient réellement effacées dans Firestore au lieu de réapparaître via merge:true.
+  const payload = JSON.parse(JSON.stringify(rawPayload));
+  docRef.update(payload).catch(err => {
+    if (err && err.code === "not-found") {
+      return docRef.set(payload);
+    }
+    throw err;
+  }).catch(err => {
     console.error("Sync error:", err);
     if (typeof notify === "function") notify("⚠️ Synchro impossible : " + (err.code || err.message));
   });
