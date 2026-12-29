@@ -37,7 +37,7 @@ function prefMatchSignature(rawName) {
     .trim()
     .split(/\s+/)
     .filter(w => w && w.length > 1 && !STOP.has(w))
-    .map(w => (w.length > 3 ? w.replace(/(e?s|x)$/, "") : w))
+    .map(w => (w.length > 3 ? w.replace(/[sx]$/, "") : w))
     .sort()
     .join(" ");
 }
