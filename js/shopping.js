@@ -1,3 +1,4 @@
+// Menu Famille V1.1-harm-multimag-2026-12-29 — js/shopping.js
 let hideCheckedItems = false;
 let storeModeActive = false;
 let pendingReview = null;
@@ -53,16 +54,29 @@ function validatePrefEntry(pref) {
 function lookupProductPref(name) {
   const key = normalizeIngredientKey(name);
   if (!key) return null;
-  const altKey = key.endsWith("s") ? key.slice(0, -1) : (key + "s");
-  const direct = validatePrefEntry(productPrefs[key] || productPrefs[altKey]);
-  if (direct) return direct;
+  const resolved = typeof resolveAliasKey === "function" ? resolveAliasKey(key) : { key, nom: null };
+  const keysToTry = [key, key.endsWith("s") ? key.slice(0, -1) : (key + "s")];
+  if (resolved.key && !keysToTry.includes(resolved.key)) {
+    keysToTry.push(resolved.key);
+    keysToTry.push(resolved.key.endsWith("s") ? resolved.key.slice(0, -1) : (resolved.key + "s"));
+  }
+  if (resolved.nom) {
+    const nkNom = normalizeIngredientKey(resolved.nom);
+    if (nkNom && !keysToTry.includes(nkNom)) keysToTry.push(nkNom);
+  }
+  for (let i = 0; i < keysToTry.length; i++) {
+    const direct = validatePrefEntry(productPrefs[keysToTry[i]]);
+    if (direct) return direct;
+  }
 
   const sig = prefMatchSignature(name);
-  if (!sig) return null;
+  const sigAlias = resolved.nom ? prefMatchSignature(resolved.nom) : "";
+  if (!sig && !sigAlias) return null;
   let best = null;
   let bestScore = -1;
   Object.keys(productPrefs).forEach(k => {
-    if (prefMatchSignature(k) !== sig) return;
+    const ks = prefMatchSignature(k);
+    if (ks !== sig && (!sigAlias || ks !== sigAlias)) return;
     const valid = validatePrefEntry(productPrefs[k]);
     if (!valid) return;
     const p = productPrefs[k];
@@ -173,25 +187,53 @@ function learnPrefsFromShoppingData(includeCurrent = true, silent = false) {
   return { added, updated };
 }
 
+function bestAisleForStore(itemName, targetStore, prevAisle = "") {
+  const list = aislesConfig[targetStore] || ["Autres"];
+  if (prevAisle && list.includes(prevAisle)) return prevAisle;
+  if (prevAisle) {
+    const pLow = convNormName(prevAisle);
+    const same = list.find(a => convNormName(a) === pLow);
+    if (same) return same;
+    const partial = list.find(a => {
+      const al = convNormName(a);
+      return al.length >= 4 && pLow.length >= 4 && (al.includes(pLow) || pLow.includes(al));
+    });
+    if (partial) return partial;
+  }
+  const guessed = guessStoreAndAisle(itemName);
+  if (guessed && guessed.store === targetStore && list.includes(guessed.aisle)) return guessed.aisle;
+  const fallback = list.find(a => convNormName(a) === "autres");
+  return fallback || list[0] || "Autres";
+}
+
 function reapplyPrefsToCurrentList() {
-  let moved = 0;
+  const planned = [];
   shoppingList.forEach(it => {
     if (it.checked) return;
     const pref = lookupProductPref(it.name);
     if (!pref) return;
     if (it.store !== pref.store || it.aisle !== pref.aisle) {
-      it.store = pref.store;
-      it.aisle = pref.aisle;
-      moved++;
+      planned.push({ it, toStore: pref.store, toAisle: pref.aisle });
     }
   });
-  if (moved) {
-    saveShoppingList();
-    renderShoppingList();
-    notify(`⚡ ${moved} article(s) reclassé(s) selon vos habitudes mémorisées.`);
-  } else {
+  if (!planned.length) {
     notify("Tous les articles non cochés suivent déjà vos habitudes 👍");
+    return;
   }
+  const preview = planned.slice(0, 8).map(p => `• ${p.it.name} : ${p.it.store}/${p.it.aisle} → ${p.toStore}/${p.toAisle}`).join("\n");
+  const more = planned.length > 8 ? `\n… et ${planned.length - 8} autre(s).` : "";
+  if (!confirm(`Déplacer ${planned.length} article(s) non coché(s) selon vos habitudes mémorisées ?\n(Aucun doublon ne sera fusionné sans votre accord.)\n\n${preview}${more}`)) return;
+
+  planned.forEach(({ it, toStore, toAisle }) => {
+    it.store = toStore;
+    it.aisle = toAisle;
+    delete it.harmAck;
+  });
+  const info = reconcileAfterBulkStoreChange("Réapplication des habitudes");
+  renderShoppingList();
+  notify(info && info.issues > 0
+    ? `⚡ ${planned.length} article(s) déplacé(s) — ${info.issues} point(s) à confirmer dans Harmoniser.`
+    : `⚡ ${planned.length} article(s) reclassé(s) selon vos habitudes mémorisées.`);
 }
 
 function guessStoreAndAisle(name) {
@@ -245,6 +287,29 @@ function guessStoreAndAisle(name) {
   return { store: stores[0], aisle: (aislesConfig[stores[0]] || ["Autres"])[0] || "Autres" };
 }
 
+function storeKeyNorm(store) {
+  return String(store || stores[0] || "Lidl").toLowerCase().trim();
+}
+
+function variantKeyNorm(variant) {
+  return String(variant || "").toLowerCase().trim();
+}
+
+function manualOverrideKey(normKey, unit, store = "") {
+  const sk = storeKeyNorm(store);
+  return store ? `${normKey}__${unit}__${sk}` : `${normKey}__${unit}`;
+}
+
+function lookupManualOverride(normKey, unit, store = "", isSplitAcrossStores = false) {
+  const sk = manualOverrideKey(normKey, unit, store);
+  if (manualQtyOverrides[sk] !== undefined) return { key: sk, val: manualQtyOverrides[sk] };
+  if (!isSplitAcrossStores) {
+    const legacy = `${normKey}__${unit}`;
+    if (manualQtyOverrides[legacy] !== undefined) return { key: legacy, val: manualQtyOverrides[legacy] };
+  }
+  return null;
+}
+
 function normalizeShoppingUnit(unit) {
   const u = String(unit || "pièce(s)").trim();
   const low = u.toLowerCase();
@@ -289,11 +354,23 @@ function mergeOrAddShoppingItem(targetMap, name, qty, unit, sourceLabel = "", ex
   const normQty = (parseFloat(qty) || 1) * conv.mult;
   const normUnit = conv.unit;
 
-  const mapKey = `${effKey}__${normUnit}`;
   const hasExplicit = explicitPref && explicitPref.store && explicitPref.aisle;
-  const pref = hasExplicit
-    ? explicitPref
-    : (lookupProductPref(effName) || lookupProductPref(name) || guessStoreAndAisle(effName));
+  let pref;
+  let prefSource = "auto";
+  if (hasExplicit) {
+    pref = { store: explicitPref.store, aisle: explicitPref.aisle };
+    prefSource = explicitPref.prefSource || "explicit";
+  } else {
+    const saved = lookupProductPref(effName) || lookupProductPref(name);
+    if (saved) { pref = saved; prefSource = "pref"; }
+    else { pref = guessStoreAndAisle(effName); prefSource = "auto"; }
+  }
+
+  const varNorm = variantKeyNorm(explicitPref?.variant || contribMeta?.variant || "");
+  const chkBit = explicitPref?.checked ? "1" : "0";
+  const stNorm = storeKeyNorm(pref.store);
+
+  const mapKey = `${effKey}__${normUnit}__${stNorm}__${varNorm}__${chkBit}`;
 
   const contrib = contribMeta
     ? { ...contribMeta, normQty, normUnit, srcLabel: sourceLabel || "" }
@@ -304,6 +381,7 @@ function mergeOrAddShoppingItem(targetMap, name, qty, unit, sourceLabel = "", ex
     if (hasExplicit) {
       targetMap[mapKey].store = explicitPref.store;
       targetMap[mapKey].aisle = explicitPref.aisle;
+      if (explicitPref.prefSource) targetMap[mapKey]._prefSource = explicitPref.prefSource;
     }
     if (sourceLabel && !targetMap[mapKey].sources.includes(sourceLabel)) targetMap[mapKey].sources.push(sourceLabel);
     if (contrib) {
@@ -319,8 +397,10 @@ function mergeOrAddShoppingItem(targetMap, name, qty, unit, sourceLabel = "", ex
       unit: normUnit,
       store: pref.store,
       aisle: pref.aisle,
-      checked: false,
+      checked: !!explicitPref?.checked,
+      variant: (explicitPref?.variant || contribMeta?.variant || "") || undefined,
       sources: sourceLabel ? [sourceLabel] : [],
+      _prefSource: prefSource,
       _contribs: contrib ? [contrib] : []
     };
   }
@@ -711,7 +791,9 @@ function renderStoreModeBar() {
     </div>`;
 }
 
-// ==================== GÉNÉRATION DE LISTE & REVUE ====================
+// ==================== GÉNÉRATION DE LISTE & REVUE (3 ÉTAPES : MAGASINS → HARMONISER → VALIDER) ====================
+let _pendingRelocateAlert = null;
+
 function slotAbsDayAndLabel(wk, sk) {
   const parts = String(sk || "").split("-");
   const dIdx = parseInt(parts[1], 10);
@@ -760,24 +842,20 @@ function generateShoppingList(scope, navigate = true, mode = "complete") {
       const grossQty = (parseFloat(it.qty) || 0) * convKeep.mult + (parseFloat(it.stockDeductedQty) || 0);
       const mk = mergeOrAddShoppingItem(
         agg, it.name, grossQty, convKeep.unit, useSources[0] || "",
-        { store: it.store, aisle: it.aisle },
+        { store: it.store, aisle: it.aisle, variant: it.variant || "", checked: !!it.checked, prefSource: "existing" },
         { absDay: null, dayLabel: "Liste actuelle", isExisting: true }
       );
       if (agg[mk]) {
-        if (!agg[mk]._checkedInit) {
-          agg[mk].checked = !!it.checked;
-          agg[mk]._checkedInit = true;
-        } else {
-          agg[mk].checked = Boolean(agg[mk].checked && !!it.checked);
-        }
+        agg[mk].checked = !!it.checked;
         if (it.stockAdded) {
           agg[mk].stockAdded = true;
           agg[mk].stockAddedQty = Math.round(((agg[mk].stockAddedQty || 0) + (parseFloat(it.stockAddedQty) || 0)) * 10) / 10;
           if (it.stockAddedUnit) agg[mk].stockAddedUnit = it.stockAddedUnit;
         }
         if (it.variant && !agg[mk].variant) agg[mk].variant = it.variant;
-        agg[mk].store = it.store;
-        agg[mk].aisle = it.aisle;
+        if (Array.isArray(it.harmAck) && it.harmAck.length) {
+          agg[mk].harmAck = [...new Set([...(agg[mk].harmAck || []), ...it.harmAck])];
+        }
         if (keepAsSlot && it.dayTag) agg[mk].dayTag = it.dayTag;
         useSources.forEach(ks => { if (!agg[mk].sources.includes(ks)) agg[mk].sources.push(ks); });
       }
@@ -809,7 +887,11 @@ function generateShoppingList(scope, navigate = true, mode = "complete") {
       (grp.items || []).filter(r => r.auto).forEach(r => {
         const nk = resolveAliasKey(r.name).key;
         if (!Object.values(agg).some(x => x.normKey === nk && (x.sources || []).some(s => s.startsWith("Récurrent")))) {
-          mergeOrAddShoppingItem(agg, r.name, r.qty, r.unit, `Récurrent (${grp.name})`, { store: r.store, aisle: r.aisle }, { absDay: null, dayLabel: "Récurrent", isExisting: true });
+          mergeOrAddShoppingItem(
+            agg, r.name, r.qty, r.unit, `Récurrent (${grp.name})`,
+            { store: r.store, aisle: r.aisle, prefSource: "recurring" },
+            { absDay: null, dayLabel: "Récurrent", isExisting: true }
+          );
         }
       });
     });
@@ -835,7 +917,7 @@ function generateShoppingList(scope, navigate = true, mode = "complete") {
   const rawItems = Object.values(agg).map((it, i) => ({
     ...it,
     _rawIdx: i,
-    _itemKey: `${it.normKey}__${it.unit}`
+    _itemKey: buildLineUniqueKey(it.normKey, it.unit, it.store, it.variant, it.checked)
   }));
 
   pendingReview = {
@@ -843,17 +925,31 @@ function generateShoppingList(scope, navigate = true, mode = "complete") {
     navigate,
     mode,
     slotTag,
+    step: 1,
+    step1Filter: "all",
     rawItems,
+    lineFixChoices: {},
+    storeMergeChoices: {},
+    nameMergeChoices: {},
+    exactDupChoices: {},
+    variantChoices: {},
     multiChoices: {},
+    aisleChoices: {},
     roundChoices: {},
     packChoices: {},
     buyOverrides: {},
     stockOverrides: {},
-    dirtyPrefs: { weights: {}, roundModes: {}, packs: {} },
+    dirtyPrefs: { storePrefs: {}, weights: {}, roundModes: {}, packs: {} },
     packPanelOpen: false,
-    items: []
+    applyFixesToMeals: false,
+    items: [],
+    _lastModel: null
   };
   renderGenReview();
+}
+
+function buildLineUniqueKey(normKey, unit, store, variant, checked) {
+  return `${normKey}__${unit}__${storeKeyNorm(store)}__${variantKeyNorm(variant)}__${checked ? 1 : 0}`;
 }
 
 function buildMultiUnitTargets(groupItems) {
@@ -873,25 +969,431 @@ function roundNiceQty(q, unit) {
   return Math.round(q * 100) / 100;
 }
 
+function isAckedForAll(items, sig) {
+  if (!sig || !Array.isArray(items) || !items.length) return false;
+  return items.every(it => Array.isArray(it.harmAck) && it.harmAck.includes(sig));
+}
+
+function hasCheckedStockConflict(items) {
+  return items.some(x => x.checked && x.stockAdded) && items.some(x => !x.checked);
+}
+
+// Pipeline store-aware & confirmation-first :
+// 0a. Anomalies | 0b. Multi-magasins | 0c. Noms proches | 0d. Doublons exacts
+// 0e. Conditionnements | 1. Unités mixtes (même magasin) | 1b. Rayons différents
+// 2. Arrondis (par magasin) | 3. Packs (optionnel) | 4. Pool de stock partagé
 function computeEffectiveReviewModel(review) {
+  review.lineFixChoices = review.lineFixChoices || {};
+  review.storeMergeChoices = review.storeMergeChoices || {};
+  review.nameMergeChoices = review.nameMergeChoices || {};
+  review.exactDupChoices = review.exactDupChoices || {};
+  review.variantChoices = review.variantChoices || {};
+  review.multiChoices = review.multiChoices || {};
+  review.aisleChoices = review.aisleChoices || {};
+  review.roundChoices = review.roundChoices || {};
+  review.packChoices = review.packChoices || {};
+  review.buyOverrides = review.buyOverrides || {};
+  review.stockOverrides = review.stockOverrides || {};
+  const respectAck = !!review.respectAck;
+  const focusKeys = review.focusNormKeys ? new Set(review.focusNormKeys) : null;
+  const matchesFocus = it => !focusKeys || focusKeys.has(it.normKey) || focusKeys.has(resolveAliasKey(it.name).key);
+  const anyMatchesFocus = arr => !focusKeys || arr.some(matchesFocus);
+
+  function pushMergeInto(map, order, key, item, noteTxt = "") {
+    if (map[key]) {
+      const target = map[key];
+      const prevQty = target.qty;
+      const prevAisles = target._aislesSet || new Set([target.aisle].filter(Boolean));
+      if (item.aisle) prevAisles.add(item.aisle);
+      target._aislesSet = prevAisles;
+      target._mergedIds = [...new Set([...(target._mergedIds || [target.id]), ...(item._mergedIds || [item.id])])];
+      target.qty = Math.round((target.qty + item.qty) * 1000) / 1000;
+      target.checked = Boolean(target.checked && item.checked);
+      if (item.stockAdded) {
+        target.stockAdded = true;
+        target.stockAddedQty = Math.round(((target.stockAddedQty || 0) + (parseFloat(item.stockAddedQty) || 0)) * 10) / 10;
+        if (!target.stockAddedUnit && item.stockAddedUnit) target.stockAddedUnit = item.stockAddedUnit;
+      }
+      if (item.variant && !target.variant) target.variant = item.variant;
+      if (item.dayTag && !target.dayTag) target.dayTag = item.dayTag;
+      if (item._fixedFrom && !target._fixedFrom) target._fixedFrom = item._fixedFrom;
+      if (item._harmNote && !target._harmNote) target._harmNote = item._harmNote;
+      if (item._storeNote && !target._storeNote) target._storeNote = item._storeNote;
+      if (item._variantNote && !target._variantNote) target._variantNote = item._variantNote;
+      if (Array.isArray(item.harmAck) && item.harmAck.length) {
+        target.harmAck = [...new Set([...(target.harmAck || []), ...item.harmAck])];
+      }
+      (item.sources || []).forEach(s => { if (!target.sources.includes(s)) target.sources.push(s); });
+      (item._contribs || []).forEach(c => target._contribs.push(c));
+      const diffNm = item._origName && target._origName && item._origName !== target._origName;
+      target._mergedFrom = target._mergedFrom
+        ? `${target._mergedFrom} + ${fmtReviewQty(item.qty, item.unit)}${diffNm ? ` (${item._origName})` : ""}`
+        : `${fmtReviewQty(prevQty, target.unit)}${diffNm ? ` (${target._origName})` : ""} + ${fmtReviewQty(item.qty, item.unit)}${diffNm ? ` (${item._origName})` : ""}`;
+      if (noteTxt) target._notes = [...new Set([...(target._notes || []), noteTxt])];
+      target._skipManualOverride = true;
+    } else {
+      map[key] = {
+        ...item,
+        sources: [...(item.sources || [])],
+        _contribs: (item._contribs || []).map(c => ({ ...c })),
+        _aislesSet: new Set([item.aisle].filter(Boolean)),
+        _mergedIds: [...(item._mergedIds || [item.id])],
+        _notes: noteTxt ? [noteTxt] : [...(item._notes || [])]
+      };
+      order.push(key);
+    }
+  }
+
+  // ---- PHASE 0a : Anomalies ----
+  const problemDecisions = [];
+  const postFixItems = [];
+
+  review.rawItems.forEach(rawIt => {
+    const prob = detectIngredientProblem(rawIt.name, rawIt.qty, rawIt.unit);
+    const choice = review.lineFixChoices[rawIt._rawIdx];
+    const effAction = choice ? choice.action : "keep";
+    const workIt = {
+      ...rawIt,
+      sources: [...(rawIt.sources || [])],
+      _contribs: (rawIt._contribs || []).map(c => ({ ...c })),
+      _origName: rawIt.name,
+      _aislesSet: new Set([rawIt.aisle].filter(Boolean)),
+      _mergedIds: [rawIt.id],
+      _mergedFrom: null,
+      _harmNote: null,
+      _storeNote: null,
+      _variantNote: null,
+      _fixedFrom: null,
+      _notes: []
+    };
+
+    if (prob && matchesFocus(rawIt)) {
+      const sig = `prob:${rawIt.normKey}`;
+      if (!(respectAck && isAckedForAll([rawIt], sig))) {
+        const fixVals = (choice && choice.fix)
+          ? choice.fix
+          : (prob.suggest ? { ...prob.suggest } : { name: rawIt.name, qty: rawIt.qty, unit: rawIt.unit });
+        problemDecisions.push({
+          rawIdx: rawIt._rawIdx,
+          sig,
+          rawName: rawIt.name,
+          rawQty: rawIt.qty,
+          rawUnit: rawIt.unit,
+          store: rawIt.store,
+          sources: rawIt.sources || [],
+          kind: prob.kind,
+          badge: prob.badge,
+          reason: prob.reason,
+          defaultSuggest: prob.defaultSuggest || "fix",
+          action: effAction,
+          fix: fixVals,
+          hasSuggest: !!prob.suggest
+        });
+      }
+
+      if (effAction === "drop") return;
+
+      if (effAction === "fix" && fixVals && fixVals.name) {
+        const cleanName = String(fixVals.name).trim();
+        const conv = normalizeShoppingUnit(fixVals.unit || rawIt.unit);
+        const rawRatio = (parseFloat(rawIt.qty) > 0 && parseFloat(fixVals.qty) > 0)
+          ? ((parseFloat(fixVals.qty) * conv.mult) / (parseFloat(rawIt.qty) || 1))
+          : 1;
+        const resolved = resolveAliasKey(cleanName);
+        const effName = resolved.nom || (cleanName.charAt(0).toUpperCase() + cleanName.slice(1));
+        workIt.name = effName;
+        workIt.normKey = resolved.key;
+        workIt.qty = Math.round(((parseFloat(fixVals.qty) || parseFloat(rawIt.qty) || 1) * conv.mult) * 1000) / 1000;
+        workIt.unit = conv.unit;
+        workIt._fixedFrom = rawIt.name;
+        workIt._skipManualOverride = true;
+        workIt._contribs = workIt._contribs.map(c => ({ ...c, normQty: (c.normQty || 0) * rawRatio, normUnit: conv.unit }));
+      }
+    }
+
+    postFixItems.push(workIt);
+  });
+
+  // ---- PHASE 0b : Même produit exact réparti sur plusieurs magasins ----
+  const byNormKeyAll = {};
+  postFixItems.forEach(it => {
+    if (!byNormKeyAll[it.normKey]) byNormKeyAll[it.normKey] = [];
+    byNormKeyAll[it.normKey].push(it);
+  });
+
+  const multiStoreDecisions = [];
+  const storeAssignMap = {};
+
+  Object.keys(byNormKeyAll).forEach(nk => {
+    const items = byNormKeyAll[nk];
+    if (!anyMatchesFocus(items)) return;
+    const distinctStores = [...new Set(items.map(it => it.store))];
+    if (distinctStores.length < 2) return;
+    const sig = `store:${nk}@@${distinctStores.map(storeKeyNorm).sort().join("+")}`;
+    if (respectAck && isAckedForAll(items, sig)) return;
+
+    const stockConflict = hasCheckedStockConflict(items);
+    const ch = review.storeMergeChoices[nk];
+    const mode = ch ? ch.mode : "separate";
+    const remember = ch && ch.remember !== undefined ? !!ch.remember : true;
+
+    const byStoreSummary = distinctStores.map(stName => {
+      const sub = items.filter(x => x.store === stName);
+      return {
+        store: stName,
+        lines: sub.map(x => fmtReviewQty(x.qty, x.unit) + (x.variant ? ` (${x.variant})` : "")).join(" + "),
+        checked: sub.some(x => x.checked)
+      };
+    });
+
+    multiStoreDecisions.push({
+      normKey: nk,
+      sig,
+      name: items[0].name,
+      stores: distinctStores,
+      byStoreSummary,
+      items,
+      stockConflict,
+      mode,
+      remember
+    });
+
+    if (mode !== "separate" && distinctStores.includes(mode) && !stockConflict) {
+      items.forEach(it => {
+        if (it.store !== mode) {
+          storeAssignMap[it._rawIdx] = {
+            targetStore: mode,
+            targetAisle: bestAisleForStore(it.name, mode, it.aisle),
+            note: `regroupé chez ${mode} (depuis ${it.store})`
+          };
+        }
+      });
+    }
+  });
+
+  const postStoreItems = postFixItems.map(it => {
+    const mv = storeAssignMap[it._rawIdx];
+    if (!mv) return it;
+    return {
+      ...it,
+      store: mv.targetStore,
+      aisle: mv.targetAisle,
+      _aislesSet: new Set([...(it._aislesSet || []), mv.targetAisle]),
+      _storeNote: mv.note,
+      _skipManualOverride: true
+    };
+  });
+
+  // ---- PHASE 0c : Doublons & noms différents (même magasin ou multi-magasins) ----
+  const detectedNameGroups = detectNameGroupsForItems(postStoreItems);
+  const nameDecisions = [];
+  const nameAssignMap = {};
+
+  detectedNameGroups.forEach(g => {
+    const allItems = g.members.flatMap(m => m.items);
+    if (!anyMatchesFocus(allItems)) return;
+    const distinctStores = [...new Set(allItems.map(it => it.store))];
+    const sameStore = distinctStores.length === 1;
+    const sig = `name:${g.groupId}@@${distinctStores.map(storeKeyNorm).sort().join("+")}`;
+    if (respectAck && isAckedForAll(allItems, sig)) return;
+
+    const stockConflict = hasCheckedStockConflict(allItems);
+    const ch = review.nameMergeChoices[g.groupId];
+    const mode = ch ? ch.mode : "separate";
+    const canonical = (ch && ch.canonical !== undefined && ch.canonical.trim())
+      ? ch.canonical.trim()
+      : g.canonical;
+    const targetStore = (ch && ch.targetStore && distinctStores.includes(ch.targetStore))
+      ? ch.targetStore
+      : distinctStores[0];
+    const remember = (ch && ch.remember !== undefined) ? !!ch.remember : true;
+
+    nameDecisions.push({
+      groupId: g.groupId,
+      sig,
+      kind: g.kind,
+      reason: sameStore ? g.reason : `${g.reason} — répartis sur ${distinctStores.join(" / ")}`,
+      members: g.members,
+      items: allItems,
+      stores: distinctStores,
+      sameStore,
+      stockConflict,
+      canonical,
+      targetStore,
+      mode,
+      remember
+    });
+
+    if (mode === "merge" && !stockConflict) {
+      const ck = resolveAliasKey(canonical).key || normalizeIngredientKey(canonical);
+      const effName = canonical.charAt(0).toUpperCase() + canonical.slice(1);
+      allItems.forEach(it => {
+        nameAssignMap[it._rawIdx] = {
+          canonical: effName,
+          canonKey: ck,
+          targetStore: sameStore ? it.store : targetStore,
+          memberNames: g.members.map(x => x.name)
+        };
+      });
+    }
+  });
+
+  const postNameItems = postStoreItems.map(it => {
+    const na = nameAssignMap[it._rawIdx];
+    if (!na) return it;
+    const newStore = na.targetStore;
+    const newAisle = newStore !== it.store ? bestAisleForStore(na.canonical, newStore, it.aisle) : it.aisle;
+    return {
+      ...it,
+      name: na.canonical,
+      normKey: na.canonKey,
+      store: newStore,
+      aisle: newAisle,
+      _aislesSet: new Set([...(it._aislesSet || []), newAisle]),
+      _harmNote: `harmonisé : ${na.memberNames.join(" + ")}`,
+      _skipManualOverride: true
+    };
+  });
+
+  // ---- PHASE 0d : Doublons exacts dans un même magasin ----
+  const exactDupMap = {};
+  const exactDupOrder = [];
+  postNameItems.forEach(it => {
+    const ek = `${it.normKey}__${it.unit}__${storeKeyNorm(it.store)}__${variantKeyNorm(it.variant)}`;
+    if (!exactDupMap[ek]) { exactDupMap[ek] = []; exactDupOrder.push(ek); }
+    exactDupMap[ek].push(it);
+  });
+
+  const exactDupDecisions = [];
+  const afterExactMap = {};
+  const afterExactOrder = [];
+
+  exactDupOrder.forEach(ek => {
+    const arr = exactDupMap[ek];
+    if (arr.length < 2) {
+      afterExactMap[ek + "__0"] = arr[0];
+      afterExactOrder.push(ek + "__0");
+      return;
+    }
+    const stockConflict = hasCheckedStockConflict(arr);
+    const sig = `exact:${arr[0].normKey}__${arr[0].unit}@${storeKeyNorm(arr[0].store)}__${variantKeyNorm(arr[0].variant)}`;
+    const showDec = anyMatchesFocus(arr) && !(respectAck && isAckedForAll(arr, sig));
+    const ch = review.exactDupChoices[ek];
+    const mode = (!stockConflict && ch) ? ch.mode : "separate";
+
+    if (showDec) {
+      exactDupDecisions.push({
+        groupKey: ek,
+        sig,
+        name: arr[0].name,
+        store: arr[0].store,
+        unit: arr[0].unit,
+        variant: arr[0].variant || "",
+        items: arr,
+        totalQty: roundNiceQty(arr.reduce((s, x) => s + x.qty, 0), arr[0].unit),
+        stockConflict,
+        mode
+      });
+    }
+
+    if (mode === "merge" && !stockConflict) {
+      arr.forEach(it => pushMergeInto(afterExactMap, afterExactOrder, ek, it, "doublon fusionné"));
+    } else {
+      arr.forEach((it, idx) => {
+        afterExactMap[`${ek}__${idx}`] = { ...it, _aislesSet: new Set([...(it._aislesSet || [])]) };
+        afterExactOrder.push(`${ek}__${idx}`);
+      });
+    }
+  });
+
+  const postExactItems = afterExactOrder.map(k => afterExactMap[k]);
+
+  // ---- PHASE 0e : Conditionnements différents dans un même magasin ----
+  const varGroupMap = {};
+  const varGroupOrder = [];
+  postExactItems.forEach(it => {
+    const vk = `${it.normKey}__${it.unit}__${storeKeyNorm(it.store)}`;
+    if (!varGroupMap[vk]) { varGroupMap[vk] = []; varGroupOrder.push(vk); }
+    varGroupMap[vk].push(it);
+  });
+
+  const variantDecisions = [];
+  const afterVarMap = {};
+  const afterVarOrder = [];
+
+  varGroupOrder.forEach(vk => {
+    const arr = varGroupMap[vk];
+    const variants = [...new Set(arr.map(x => String(x.variant || "").trim()))];
+    if (variants.length < 2) {
+      arr.forEach((it, idx) => {
+        afterVarMap[`${vk}__${idx}`] = it;
+        afterVarOrder.push(`${vk}__${idx}`);
+      });
+      return;
+    }
+
+    const stockConflict = hasCheckedStockConflict(arr);
+    const sig = `var:${arr[0].normKey}__${arr[0].unit}@${storeKeyNorm(arr[0].store)}`;
+    const showDec = anyMatchesFocus(arr) && !(respectAck && isAckedForAll(arr, sig));
+    const ch = review.variantChoices[vk];
+    const mode = (!stockConflict && ch) ? ch.mode : "separate";
+
+    if (showDec) {
+      variantDecisions.push({
+        groupKey: vk,
+        sig,
+        name: arr[0].name,
+        store: arr[0].store,
+        unit: arr[0].unit,
+        variants,
+        items: arr,
+        totalQty: roundNiceQty(arr.reduce((s, x) => s + x.qty, 0), arr[0].unit),
+        stockConflict,
+        mode
+      });
+    }
+
+    if (mode !== "separate" && !stockConflict) {
+      const chosenVar = mode === "__none__" ? "" : mode;
+      arr.forEach(it => {
+        const copy = { ...it, variant: chosenVar || undefined, _variantNote: chosenVar ? `conditionnement : ${chosenVar}` : "sans précision" };
+        pushMergeInto(afterVarMap, afterVarOrder, vk, copy, "");
+      });
+    } else {
+      arr.forEach((it, idx) => {
+        afterVarMap[`${vk}__${idx}`] = it;
+        afterVarOrder.push(`${vk}__${idx}`);
+      });
+    }
+  });
+
+  const postVariantItems = afterVarOrder.map(k => afterVarMap[k]);
+
+  // ---- PHASE 1 : Unités mixtes (même magasin) ----
   const groupsMap = {};
   const groupOrder = [];
-  review.rawItems.forEach(it => {
-    if (!groupsMap[it.normKey]) { groupsMap[it.normKey] = []; groupOrder.push(it.normKey); }
-    groupsMap[it.normKey].push(it);
+  postVariantItems.forEach(it => {
+    const gKey = `${it.normKey}__${storeKeyNorm(it.store)}`;
+    if (!groupsMap[gKey]) { groupsMap[gKey] = []; groupOrder.push(gKey); }
+    groupsMap[gKey].push(it);
   });
 
   const multiDecisions = [];
   const intermediateItems = [];
 
-  groupOrder.forEach(effKey => {
-    const gItems = groupsMap[effKey];
-    if (gItems.length < 2) {
-      intermediateItems.push({ ...gItems[0], sources: [...(gItems[0].sources || [])], _contribs: [...(gItems[0]._contribs || [])], _mergedFrom: null });
+  groupOrder.forEach(gKey => {
+    const gItems = groupsMap[gKey];
+    const distinctUnits = [...new Set(gItems.map(x => x.unit))];
+    if (distinctUnits.length < 2) {
+      gItems.forEach(gi => intermediateItems.push({ ...gi, sources: [...(gi.sources || [])], _contribs: [...(gi._contribs || [])] }));
       return;
     }
 
     const baseName = gItems[0].name;
+    const effKey = gItems[0].normKey;
+    const storeName = gItems[0].store;
+    const sig = `unit:${effKey}@${storeKeyNorm(storeName)}__${distinctUnits.slice().sort().join("+")}`;
+    const stockConflict = hasCheckedStockConflict(gItems);
     const rule = lookupUnitRule(baseName);
     const possibleTargets = buildMultiUnitTargets(gItems);
     const feasibleOptions = [];
@@ -931,16 +1433,20 @@ function computeEffectiveReviewModel(review) {
       usedSpecs.forEach(sp => { if (!factorsSeen.some(x => x.pairKey === sp.pairKey)) factorsSeen.push(sp); });
     });
 
-    const curChoice = review.multiChoices[effKey]?.mode || "separate";
+    const curChoice = (!stockConflict && review.multiChoices[gKey]?.mode) ? review.multiChoices[gKey].mode : "separate";
     const chosenOpt = curChoice !== "separate"
       ? feasibleOptions.find(o => o.targetUnit === curChoice)
       : null;
 
-    if (feasibleOptions.length > 0) {
+    if (feasibleOptions.length > 0 && anyMatchesFocus(gItems) && !(respectAck && isAckedForAll(gItems, sig))) {
       multiDecisions.push({
+        groupKey: gKey,
         effKey,
+        sig,
         name: baseName,
+        store: storeName,
         items: gItems,
+        stockConflict,
         mode: chosenOpt ? chosenOpt.targetUnit : "separate",
         feasibleOptions,
         factorSpecs: chosenOpt ? chosenOpt.usedSpecs : factorsSeen,
@@ -948,16 +1454,22 @@ function computeEffectiveReviewModel(review) {
       });
     }
 
-    if (chosenOpt) {
+    if (chosenOpt && !stockConflict) {
       const first = gItems[0];
       const mergedSources = [];
-      gItems.forEach(gi => (gi.sources || []).forEach(s => { if (!mergedSources.includes(s)) mergedSources.push(s); }));
+      const aislesSet = new Set();
+      const mergedIds = [];
+      gItems.forEach(gi => {
+        (gi.sources || []).forEach(s => { if (!mergedSources.includes(s)) mergedSources.push(s); });
+        (gi._aislesSet || [gi.aisle]).forEach(a => { if (a) aislesSet.add(a); });
+        (gi._mergedIds || [gi.id]).forEach(mid => { if (!mergedIds.includes(mid)) mergedIds.push(mid); });
+      });
       const allChecked = gItems.every(gi => !!gi.checked);
       const anyStockAdded = gItems.some(gi => !!gi.stockAdded);
       const sameAddedUnit = gItems.filter(gi => gi.stockAdded && (gi.stockAddedUnit || gi.unit) === chosenOpt.targetUnit);
       intermediateItems.push({
         ...first,
-        _itemKey: `${effKey}__${chosenOpt.targetUnit}`,
+        _itemKey: buildLineUniqueKey(effKey, chosenOpt.targetUnit, storeName, first.variant, allChecked),
         qty: chosenOpt.rawTotal,
         unit: chosenOpt.targetUnit,
         checked: allChecked,
@@ -967,25 +1479,51 @@ function computeEffectiveReviewModel(review) {
         stockDeducted: false,
         stockDeductedQty: 0,
         sources: mergedSources,
+        _aislesSet: aislesSet,
+        _mergedIds: mergedIds,
         _contribs: chosenOpt.convertedContribs,
         _mergedFrom: gItems.map(gi => fmtReviewQty(gi.qty, gi.unit)).join(" + "),
         _skipManualOverride: true
       });
     } else {
       gItems.forEach(gi => {
-        intermediateItems.push({ ...gi, sources: [...(gi.sources || [])], _contribs: [...(gi._contribs || [])], _mergedFrom: null });
+        intermediateItems.push({ ...gi, sources: [...(gi.sources || [])], _contribs: [...(gi._contribs || [])] });
       });
     }
   });
 
+  // ---- PHASE 1b : Rayons différents sur une même ligne fusionnée ----
+  const aisleDecisions = [];
+  intermediateItems.forEach((it, idx) => {
+    const aislesArr = [...(it._aislesSet || new Set([it.aisle].filter(Boolean)))].filter(Boolean);
+    const realAisles = aislesArr.filter(a => convNormName(a) !== "autres");
+    const candidates = realAisles.length >= 2 ? realAisles : (aislesArr.length >= 2 ? aislesArr : []);
+    if (candidates.length >= 2) {
+      const aKey = `${it.normKey}__${it.unit}__${storeKeyNorm(it.store)}__${idx}`;
+      const chosen = (review.aisleChoices[aKey] && candidates.includes(review.aisleChoices[aKey]))
+        ? review.aisleChoices[aKey]
+        : candidates[0];
+      it.aisle = chosen;
+      aisleDecisions.push({ aisleKey: aKey, name: it.name, store: it.store, candidates, chosen });
+    } else if (realAisles.length === 1) {
+      it.aisle = realAisles[0];
+    }
+  });
+
+  // ---- PHASE 2 : Arrondis fractionnaires (par magasin) & PHASE 3 : Conditionnements magasin ----
   const roundDecisions = [];
   const packDecisions = [];
+  const skipPackAndRound = !!review.skipPacks;
 
-  const finalEffective = intermediateItems.map((it, idx) => {
-    const out = { ...it, reviewId: idx };
+  const afterPackItems = intermediateItems.map((it, idx) => {
+    const out = {
+      ...it,
+      reviewId: idx,
+      _itemKey: buildLineUniqueKey(it.normKey, it.unit, it.store, it.variant, it.checked)
+    };
     const pref = (typeof unitPrefs === "object" && unitPrefs && unitPrefs[it.normKey]) ? unitPrefs[it.normKey] : {};
 
-    if (ROUNDABLE_UNITS.has(out.unit) && out.qty > 0) {
+    if (!skipPackAndRound && ROUNDABLE_UNITS.has(out.unit) && out.qty > 0 && !out.checked) {
       const exactQty = Math.round(out.qty * 100) / 100;
       const sumCeil = Math.ceil(out.qty - 0.001);
       const contribs = Array.isArray(out._contribs) ? out._contribs.filter(c => c.normQty > 0) : [];
@@ -1014,7 +1552,6 @@ function computeEffectiveReviewModel(review) {
           defaultMode = "sum_ceil";
         }
         const chosenMode = review.roundChoices[out._itemKey]?.mode || defaultMode;
-
         const breakdown = contribs.map(c => {
           const qStr = String(Math.round(c.normQty * 100) / 100).replace(".", ",");
           return c.dayLabel ? `${c.dayLabel} : ${qStr}` : `${c.srcLabel || "Ligne"} : ${qStr}`;
@@ -1024,6 +1561,7 @@ function computeEffectiveReviewModel(review) {
           itemKey: out._itemKey,
           effKey: out.normKey,
           name: out.name,
+          store: out.store,
           unit: out.unit,
           exactQty,
           sumCeil,
@@ -1048,7 +1586,7 @@ function computeEffectiveReviewModel(review) {
       }
     }
 
-    if ((out.unit === "g" || out.unit === "ml" || out.unit === "pièce(s)" || out.unit === "tranche(s)") && out.qty > 0) {
+    if (!skipPackAndRound && !out.checked && (out.unit === "g" || out.unit === "ml" || out.unit === "pièce(s)" || out.unit === "tranche(s)") && out.qty > 0) {
       const rulePack = lookupPackRuleFor(out.name, out.normKey, out.unit, out.qty);
       const userPack = review.packChoices[out._itemKey];
       const size = (userPack && userPack.size > 0) ? parseFloat(userPack.size) : (rulePack ? rulePack.size : 0);
@@ -1064,6 +1602,7 @@ function computeEffectiveReviewModel(review) {
             itemKey: out._itemKey,
             effKey: out.normKey,
             name: out.name,
+            store: out.store,
             rawQty: out.qty,
             unit: out.unit,
             packWord,
@@ -1085,9 +1624,6 @@ function computeEffectiveReviewModel(review) {
       }
     }
 
-    const { exactTotal, nearMatches } = findStockMatchesForItem(out.name, out.normKey, out.unit);
-    out._stockTotal = exactTotal;
-    out._nearStock = nearMatches;
     out._buy = Object.prototype.hasOwnProperty.call(review.buyOverrides, out._itemKey)
       ? !!review.buyOverrides[out._itemKey]
       : true;
@@ -1098,33 +1634,223 @@ function computeEffectiveReviewModel(review) {
     return out;
   });
 
-  return { multiDecisions, roundDecisions, packDecisions, effectiveItems: finalEffective };
-}
-
-function setGenMultiChoice(effKey, targetMode) {
-  if (!pendingReview) return;
-  pendingReview.multiChoices[effKey] = pendingReview.multiChoices[effKey] || { factorOverrides: {} };
-  pendingReview.multiChoices[effKey].mode = targetMode;
-  renderGenReview(true);
-}
-
-function setGenMultiFactor(effKey, pairKey, val, saveField, packUnit, packWord) {
-  if (!pendingReview) return;
-  const n = parseFloat(String(val).replace(",", "."));
-  if (isNaN(n) || n <= 0) return;
-  pendingReview.multiChoices[effKey] = pendingReview.multiChoices[effKey] || { mode: "separate", factorOverrides: {} };
-  pendingReview.multiChoices[effKey].factorOverrides[pairKey] = n;
-  if (saveField) {
-    pendingReview.dirtyPrefs.weights[effKey] = pendingReview.dirtyPrefs.weights[effKey] || {};
-    if (saveField === "packSize") {
-      pendingReview.dirtyPrefs.weights[effKey].packSize = n;
-      pendingReview.dirtyPrefs.weights[effKey].packUnit = packUnit;
-      pendingReview.dirtyPrefs.weights[effKey].packWord = packWord;
-    } else {
-      pendingReview.dirtyPrefs.weights[effKey][saveField] = n;
+  // ---- PHASE 4 : Pool de stock PARTAGÉ entre magasins ----
+  const stockRemaining = {};
+  const finalEffective = afterPackItems.map(out => {
+    const { exactTotal, nearMatches } = findStockMatchesForItem(out.name, out.normKey, out.unit);
+    const poolKey = `${resolveAliasKey(out.normKey || out.name).key}__${out.unit}`;
+    if (!Object.prototype.hasOwnProperty.call(stockRemaining, poolKey)) {
+      stockRemaining[poolKey] = exactTotal;
     }
+    const avail = Math.max(0, Math.round(stockRemaining[poolKey] * 10) / 10);
+    out._stockGrossTotal = exactTotal;
+    out._stockTotal = out.checked ? 0 : avail;
+    out._stockAlreadyAllocated = Math.max(0, Math.round((exactTotal - avail) * 10) / 10);
+    out._nearStock = nearMatches;
+
+    if (!out.checked && out._buy && out._deductStock && avail > 0) {
+      const taken = Math.min(avail, out.qty);
+      stockRemaining[poolKey] = Math.max(0, Math.round((avail - taken) * 10) / 10);
+      out._stockWillDeduct = taken;
+    } else {
+      out._stockWillDeduct = 0;
+    }
+    return out;
+  });
+
+  return {
+    problemDecisions,
+    multiStoreDecisions,
+    nameDecisions,
+    exactDupDecisions,
+    variantDecisions,
+    multiDecisions,
+    aisleDecisions,
+    roundDecisions,
+    packDecisions,
+    effectiveItems: finalEffective
+  };
+}
+
+function totalHarmIssuesCount(model) {
+  return model.problemDecisions.length
+    + model.multiStoreDecisions.length
+    + model.nameDecisions.length
+    + model.exactDupDecisions.length
+    + model.variantDecisions.length
+    + model.multiDecisions.length
+    + model.aisleDecisions.length;
+}
+
+function setGenReviewStep(step) {
+  if (!pendingReview) return;
+  pendingReview.step = Math.max(1, Math.min(3, parseInt(step, 10) || 1));
+  renderGenReview(false);
+}
+
+function advanceGenReviewStep() {
+  if (!pendingReview) return;
+  setGenReviewStep((pendingReview.step || 1) + 1);
+}
+
+function stepGenReviewBack() {
+  if (!pendingReview) return;
+  if ((pendingReview.step || 1) <= 1) cancelGenReview();
+  else setGenReviewStep(pendingReview.step - 1);
+}
+
+function setGenStep1Filter(flt) {
+  if (!pendingReview) return;
+  pendingReview.step1Filter = flt;
+  renderGenReview(false);
+}
+
+function setGenRawItemStore(rawIdx, newStore) {
+  if (!pendingReview) return;
+  const it = pendingReview.rawItems.find(x => x._rawIdx === rawIdx);
+  if (!it || !stores.includes(newStore)) return;
+  const oldStore = it.store;
+  it.store = newStore;
+  it.aisle = bestAisleForStore(it.name, newStore, it.aisle);
+  it._prefSource = "edited";
+  delete it.harmAck;
+  pendingReview.dirtyPrefs.storePrefs[it.normKey] = { name: it.name, store: it.store, aisle: it.aisle };
+  if (oldStore !== newStore) {
+    pendingReview.storeMergeChoices = {};
+    pendingReview.nameMergeChoices = {};
+    pendingReview.exactDupChoices = {};
+    pendingReview.variantChoices = {};
+    pendingReview.multiChoices = {};
+    pendingReview.aisleChoices = {};
   }
   renderGenReview(true);
+}
+
+function setGenRawItemAisle(rawIdx, newAisle) {
+  if (!pendingReview) return;
+  const it = pendingReview.rawItems.find(x => x._rawIdx === rawIdx);
+  if (!it) return;
+  it.aisle = newAisle;
+  it._prefSource = "edited";
+  pendingReview.dirtyPrefs.storePrefs[it.normKey] = { name: it.name, store: it.store, aisle: it.aisle };
+  renderGenReview(true);
+}
+
+function getActiveReviewCtx(target) {
+  return target === "harm" ? _harmListState : pendingReview;
+}
+
+function refreshReviewTarget(target) {
+  if (target === "harm") renderHarmonizeListMode(true);
+  else renderGenReview(true);
+}
+
+function setReviewLineAction(target, rawIdx, action) {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  const prev = ctx.lineFixChoices[rawIdx] || {};
+  ctx.lineFixChoices[rawIdx] = { ...prev, action };
+  refreshReviewTarget(target);
+}
+
+function setReviewLineFixField(target, rawIdx, field, val) {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  const rawIt = ctx.rawItems.find(x => x._rawIdx === rawIdx);
+  const prob = rawIt ? detectIngredientProblem(rawIt.name, rawIt.qty, rawIt.unit) : null;
+  const baseFix = (ctx.lineFixChoices[rawIdx] && ctx.lineFixChoices[rawIdx].fix)
+    ? { ...ctx.lineFixChoices[rawIdx].fix }
+    : (prob && prob.suggest ? { ...prob.suggest } : { name: rawIt ? rawIt.name : "", qty: rawIt ? rawIt.qty : 1, unit: rawIt ? rawIt.unit : "pièce(s)" });
+  baseFix[field] = field === "qty" ? (parseFloat(String(val).replace(",", ".")) || 1) : String(val);
+  ctx.lineFixChoices[rawIdx] = { action: "fix", fix: baseFix };
+  refreshReviewTarget(target);
+}
+
+function setReviewStoreMerge(target, normKey, mode) {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  const prev = ctx.storeMergeChoices[normKey] || { remember: true };
+  ctx.storeMergeChoices[normKey] = { ...prev, mode };
+  refreshReviewTarget(target);
+}
+
+function setReviewStoreRemember(target, normKey, checked) {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  const prev = ctx.storeMergeChoices[normKey] || { mode: "separate" };
+  ctx.storeMergeChoices[normKey] = { ...prev, remember: !!checked };
+}
+
+function setReviewNameMerge(target, groupId, mode, targetStore = "") {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  const prev = ctx.nameMergeChoices[groupId] || { remember: true };
+  ctx.nameMergeChoices[groupId] = { ...prev, mode, ...(targetStore ? { targetStore } : {}) };
+  refreshReviewTarget(target);
+}
+
+function setReviewNameCanonical(target, groupId, val) {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  const prev = ctx.nameMergeChoices[groupId] || { mode: "merge", remember: true };
+  ctx.nameMergeChoices[groupId] = { ...prev, mode: "merge", canonical: String(val) };
+  refreshReviewTarget(target);
+}
+
+function setReviewNameRemember(target, groupId, checked) {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  const prev = ctx.nameMergeChoices[groupId] || { mode: "merge" };
+  ctx.nameMergeChoices[groupId] = { ...prev, remember: !!checked };
+}
+
+function setReviewExactDup(target, groupKey, mode) {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  ctx.exactDupChoices[groupKey] = { mode };
+  refreshReviewTarget(target);
+}
+
+function setReviewVariantChoice(target, groupKey, mode) {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  ctx.variantChoices[groupKey] = { mode };
+  refreshReviewTarget(target);
+}
+
+function setReviewAisleChoice(target, aisleKey, aisleName) {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  ctx.aisleChoices[aisleKey] = aisleName;
+  refreshReviewTarget(target);
+}
+
+function setGenMultiChoice(groupKey, targetMode, target = "gen") {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  ctx.multiChoices[groupKey] = ctx.multiChoices[groupKey] || { factorOverrides: {} };
+  ctx.multiChoices[groupKey].mode = targetMode;
+  refreshReviewTarget(target);
+}
+
+function setGenMultiFactor(groupKey, effKey, pairKey, val, saveField, packUnit, packWord, target = "gen") {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx) return;
+  const n = parseFloat(String(val).replace(",", "."));
+  if (isNaN(n) || n <= 0) return;
+  ctx.multiChoices[groupKey] = ctx.multiChoices[groupKey] || { mode: "separate", factorOverrides: {} };
+  ctx.multiChoices[groupKey].factorOverrides[pairKey] = n;
+  if (saveField) {
+    ctx.dirtyPrefs.weights[effKey] = ctx.dirtyPrefs.weights[effKey] || {};
+    if (saveField === "packSize") {
+      ctx.dirtyPrefs.weights[effKey].packSize = n;
+      ctx.dirtyPrefs.weights[effKey].packUnit = packUnit;
+      ctx.dirtyPrefs.weights[effKey].packWord = packWord;
+    } else {
+      ctx.dirtyPrefs.weights[effKey][saveField] = n;
+    }
+  }
+  refreshReviewTarget(target);
 }
 
 function setGenRoundChoice(itemKey, effKey, mode) {
@@ -1152,93 +1878,369 @@ function setGenPackSize(itemKey, effKey, val, packWord, packLabel, unit) {
   renderGenReview(true);
 }
 
+function mergeAllExactSameStore(target = "gen") {
+  const ctx = getActiveReviewCtx(target);
+  if (!ctx || !ctx._lastModel) return;
+  let n = 0;
+  ctx._lastModel.nameDecisions.forEach(nd => {
+    if (nd.sameStore && nd.kind === "exact" && !nd.stockConflict) {
+      ctx.nameMergeChoices[nd.groupId] = { mode: "merge", canonical: nd.canonical, remember: true, targetStore: nd.targetStore };
+      n++;
+    }
+  });
+  ctx._lastModel.exactDupDecisions.forEach(ed => {
+    if (!ed.stockConflict) {
+      ctx.exactDupChoices[ed.groupKey] = { mode: "merge" };
+      n++;
+    }
+  });
+  if (n) refreshReviewTarget(target);
+  else notify("Aucun doublon évident à fusionner dans un même magasin.");
+}
+
 function onGenBuyToggle(itemKey, on) {
   if (!pendingReview) return;
   pendingReview.buyOverrides[itemKey] = !!on;
+  renderGenReview(true);
 }
 
 function onGenStockToggle(itemKey, on) {
   if (!pendingReview) return;
   pendingReview.stockOverrides[itemKey] = !!on;
+  renderGenReview(true);
 }
 
-function renderGenReview(preserveScroll = false) {
-  if (!pendingReview) return;
-  const listEl = document.getElementById("gen-review-list");
-  const prevScroll = (preserveScroll && listEl) ? listEl.scrollTop : 0;
+function buildReviewIssuesHtml(model, target) {
+  const {
+    problemDecisions, multiStoreDecisions, nameDecisions,
+    exactDupDecisions, variantDecisions, multiDecisions, aisleDecisions
+  } = model;
+  const parts = [];
+  const t = escA(target);
 
-  const { multiDecisions, roundDecisions, packDecisions, effectiveItems } = computeEffectiveReviewModel(pendingReview);
-  pendingReview.items = effectiveItems;
-
-  const complete = pendingReview.mode !== "replace";
-  const curCount = shoppingList.length;
-  document.getElementById("gen-review-subtitle").textContent = curCount === 0
-    ? "Liste actuelle vide : Compléter et Remplacer affichent les mêmes ingrédients."
-    : (complete
-      ? `Mode Compléter : garde les ${curCount} article(s) déjà en liste et ajoute uniquement ce qui manque.`
-      : `Mode Remplacer : remplace les anciens plats (${curCount} art. en liste) par cette sélection (manuels et récurrents conservés).`);
-
-  const bc = document.getElementById("gr-mode-complete-btn");
-  const br = document.getElementById("gr-mode-replace-btn");
-  if (bc && br) {
-    bc.className = `text-[10px] font-black px-2 py-0.5 rounded-full border ${complete ? "border-emerald-300 bg-emerald-50 text-emerald-700" : "border-stone-200 bg-white text-stone-400"}`;
-    br.className = `text-[10px] font-black px-2 py-0.5 rounded-full border ${!complete ? "border-amber-300 bg-amber-50 text-amber-700" : "border-stone-200 bg-white text-stone-400"}`;
+  const hasExactSame = nameDecisions.some(nd => nd.sameStore && nd.kind === "exact" && !nd.stockConflict)
+    || exactDupDecisions.some(ed => !ed.stockConflict);
+  if (hasExactSame) {
+    parts.push(`<div class="flex flex-wrap items-center justify-between gap-2 bg-purple-50 border border-purple-200 rounded-xl px-3 py-2 text-[11px]">
+      <span class="font-semibold text-purple-900">Rien n'est fusionné sans votre accord.</span>
+      <button type="button" onclick="mergeAllExactSameStore('${t}')" class="px-2.5 py-1 rounded-lg bg-purple-600 text-white font-bold hover:bg-purple-700 shrink-0">⚡ Fusionner les doublons évidents (même magasin)</button>
+    </div>`);
   }
 
+  if (problemDecisions.length) {
+    parts.push(`<div class="space-y-1.5">
+      <div class="text-[10px] font-black uppercase text-rose-700">🩺 Anomalies dans les ingrédients à acheter (${problemDecisions.length})</div>
+      ${problemDecisions.map(pd => {
+        const srcTxt = pd.sources.length ? pd.sources.join(" • ") : "";
+        const fixUnitOpts = ["pièce(s)", "g", "ml", "c. à s.", "c. à c.", "boîte(s)", "sachet(s)", "paquet(s)", "tranche(s)", "gousse(s)", "brique(s)", "pot(s)"];
+        const curUnit = pd.fix.unit || pd.rawUnit;
+        if (!fixUnitOpts.includes(curUnit)) fixUnitOpts.unshift(curUnit);
+        const fixSummary = pd.hasSuggest ? `${String(pd.fix.qty).replace(".", ",")} ${pd.fix.unit} ${pd.fix.name}` : "Modifier";
+        return `<div class="bg-rose-50/60 border border-rose-200 rounded-xl p-2.5 space-y-1.5 text-xs">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-rose-200 text-rose-900">${escH(pd.badge)}</span>
+              <span class="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-white border border-stone-200 text-stone-600">${storeStyle(pd.store).emoji} ${escH(pd.store)}</span>
+              <span class="font-extrabold text-stone-900 break-words">${escH(pd.rawName)}</span>
+              <span class="text-[10px] font-bold text-stone-500">(${escH(fmtReviewQty(pd.rawQty, pd.rawUnit))})</span>
+            </div>
+            <div class="text-[10px] text-rose-800 mt-0.5">${escH(pd.reason)}${srcTxt ? ` • <span class="text-stone-500">${escH(srcTxt)}</span>` : ""}</div>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" onclick="setReviewLineAction('${t}', ${pd.rawIdx}, 'keep')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${pd.action === "keep" ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-700 border-stone-200 hover:bg-stone-100"}">Garder tel quel</button>
+            <button type="button" onclick="setReviewLineAction('${t}', ${pd.rawIdx}, 'drop')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${pd.action === "drop" ? "bg-rose-600 text-white border-rose-700" : "bg-white text-rose-700 border-rose-200 hover:bg-rose-100"}">🗑 Retirer</button>
+            <button type="button" onclick="setReviewLineAction('${t}', ${pd.rawIdx}, 'fix')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${pd.action === "fix" ? "bg-emerald-600 text-white border-emerald-700" : "bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50"}">✏️ Corriger${pd.hasSuggest ? ` → ${escH(fixSummary.slice(0, 42))}` : ""}</button>
+          </div>
+          ${pd.action === "fix" ? `<div class="flex flex-wrap items-center gap-1.5 pt-1">
+            <input type="number" step="any" min="0.01" value="${escH(pd.fix.qty)}" onchange="setReviewLineFixField('${t}', ${pd.rawIdx}, 'qty', this.value)" class="w-16 px-1.5 py-1 border border-emerald-300 rounded-lg text-[11px] font-bold bg-white text-center">
+            <select onchange="setReviewLineFixField('${t}', ${pd.rawIdx}, 'unit', this.value)" class="px-1.5 py-1 border border-emerald-300 rounded-lg text-[11px] font-bold bg-white">
+              ${fixUnitOpts.map(u => `<option value="${escH(u)}" ${u === curUnit ? "selected" : ""}>${escH(u)}</option>`).join("")}
+            </select>
+            <input type="text" value="${escH(pd.fix.name)}" onchange="setReviewLineFixField('${t}', ${pd.rawIdx}, 'name', this.value)" class="flex-1 min-w-[130px] px-2 py-1 border border-emerald-300 rounded-lg text-[11px] font-bold bg-white">
+          </div>` : ""}
+        </div>`;
+      }).join("")}
+    </div>`);
+  }
+
+  if (multiStoreDecisions.length) {
+    parts.push(`<div class="space-y-1.5">
+      <div class="text-[10px] font-black uppercase text-sky-700">🏪 Même produit réparti sur plusieurs magasins (${multiStoreDecisions.length})</div>
+      ${multiStoreDecisions.map(ms => {
+        const nk = escA(ms.normKey);
+        return `<div class="bg-sky-50/70 border ${ms.mode !== "separate" ? "border-sky-400" : "border-sky-200"} rounded-xl p-2.5 space-y-1.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-1">
+            <span class="font-extrabold text-sky-950">${escH(ms.name)}</span>
+            <div class="flex flex-wrap gap-1">${ms.byStoreSummary.map(s => `<span class="text-[10px] font-bold bg-white border border-sky-200 rounded-md px-1.5 py-0.5">${storeStyle(s.store).emoji} ${escH(s.store)} : ${escH(s.lines)}${s.checked ? " ✓" : ""}</span>`).join("")}</div>
+          </div>
+          ${ms.stockConflict ? `<div class="text-[10px] font-bold text-amber-800">⚠️ Une ligne est déjà cochée (au stock) : gardez séparé ou décochez-la d'abord.</div>` : ""}
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" onclick="setReviewStoreMerge('${t}', '${nk}', 'separate')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${ms.mode === "separate" ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-700 border-stone-200 hover:bg-stone-100"}">Garder réparti</button>
+            ${!ms.stockConflict ? ms.stores.map(stName => `<button type="button" onclick="setReviewStoreMerge('${t}', '${nk}', '${escA(stName)}')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${ms.mode === stName ? "bg-sky-600 text-white border-sky-700" : "bg-white text-sky-800 border-sky-200 hover:bg-sky-100"}">Tout chez ${storeStyle(stName).emoji} ${escH(stName)}</button>`).join("") : ""}
+          </div>
+          ${ms.mode !== "separate" && target === "gen" ? `<label class="inline-flex items-center gap-1.5 text-[10px] font-semibold text-sky-800 cursor-pointer">
+            <input type="checkbox" ${ms.remember ? "checked" : ""} onchange="setReviewStoreRemember('${t}', '${nk}', this.checked)" class="accent-sky-600 w-3.5 h-3.5">
+            Mémoriser ${escH(ms.mode)} pour les prochaines courses
+          </label>` : ""}
+        </div>`;
+      }).join("")}
+    </div>`);
+  }
+
+  if (nameDecisions.length) {
+    parts.push(`<div class="space-y-1.5">
+      <div class="text-[10px] font-black uppercase text-purple-700">🧬 Doublons &amp; noms différents détectés (${nameDecisions.length})</div>
+      ${nameDecisions.map(nd => {
+        const gid = escA(nd.groupId);
+        const tagBg = !nd.sameStore ? "bg-sky-200 text-sky-900" : (nd.kind === "exact" ? "bg-purple-200 text-purple-900" : (nd.kind === "typo" ? "bg-amber-200 text-amber-900" : "bg-stone-200 text-stone-700"));
+        const tagTxt = !nd.sameStore ? "Multi-magasins" : (nd.kind === "exact" ? "Doublon évident" : (nd.kind === "typo" ? "Faute possible" : "Nom proche"));
+        const memberLines = nd.members.map(m => {
+          const qtys = m.items.map(x => `${fmtReviewQty(x.qty, x.unit)} • ${x.store}${x.checked ? " ✓" : ""}`).join(" + ");
+          return `<span class="inline-flex items-center gap-1 bg-white border border-purple-100 rounded-md px-1.5 py-0.5"><strong>${escH(m.name)}</strong> <span class="text-stone-500">(${escH(qtys)})</span></span>`;
+        }).join(" ");
+        return `<div class="bg-purple-50/60 border ${nd.mode === "merge" ? "border-purple-400" : "border-stone-200"} rounded-xl p-2.5 space-y-1.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-1">
+            <span class="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full ${tagBg}">${tagTxt}</span>
+            <span class="text-[10px] text-purple-800">${escH(nd.reason)}</span>
+          </div>
+          <div class="flex flex-wrap gap-1 text-[10px]">${memberLines}</div>
+          ${nd.stockConflict ? `<div class="text-[10px] font-bold text-amber-800">⚠️ Une ligne est déjà cochée (au stock) : fusion bloquée pour éviter une erreur de stock.</div>` : ""}
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" onclick="setReviewNameMerge('${t}', '${gid}', 'separate')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${nd.mode === "separate" ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-700 border-stone-200 hover:bg-stone-100"}">Garder séparés</button>
+            ${!nd.stockConflict ? (nd.sameStore
+              ? `<button type="button" onclick="setReviewNameMerge('${t}', '${gid}', 'merge')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${nd.mode === "merge" ? "bg-purple-600 text-white border-purple-700" : "bg-white text-purple-800 border-purple-200 hover:bg-purple-100"}">Fusionner →</button>`
+              : nd.stores.map(stName => `<button type="button" onclick="setReviewNameMerge('${t}', '${gid}', 'merge', '${escA(stName)}')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${nd.mode === "merge" && nd.targetStore === stName ? "bg-purple-600 text-white border-purple-700" : "bg-white text-purple-800 border-purple-200 hover:bg-purple-100"}">Fusionner chez ${escH(stName)} →</button>`).join("")
+            ) : ""}
+            <input type="text" value="${escH(nd.canonical)}" onchange="setReviewNameCanonical('${t}', '${gid}', this.value)" onclick="event.stopPropagation()" class="flex-1 min-w-[110px] px-2 py-1 border border-purple-200 rounded-lg text-[11px] font-bold bg-white outline-none focus:border-purple-500">
+          </div>
+          ${nd.mode === "merge" && target === "gen" ? `<label class="inline-flex items-center gap-1.5 text-[10px] font-semibold text-purple-800 cursor-pointer">
+            <input type="checkbox" ${nd.remember ? "checked" : ""} onchange="setReviewNameRemember('${t}', '${gid}', this.checked)" class="accent-purple-600 w-3.5 h-3.5">
+            Mémoriser cet alias pour les prochaines courses
+          </label>` : ""}
+        </div>`;
+      }).join("")}
+    </div>`);
+  }
+
+  if (exactDupDecisions.length) {
+    parts.push(`<div class="space-y-1.5">
+      <div class="text-[10px] font-black uppercase text-emerald-800">👯 Doublons exacts dans le même magasin (${exactDupDecisions.length})</div>
+      ${exactDupDecisions.map(ed => {
+        const gk = escA(ed.groupKey);
+        const linesDesc = ed.items.map(x => `${fmtReviewQty(x.qty, x.unit)}${x.aisle ? " (" + x.aisle + ")" : ""}${x.checked ? " ✓" : ""}`).join(" + ");
+        return `<div class="bg-emerald-50/70 border ${ed.mode === "merge" ? "border-emerald-400" : "border-emerald-200"} rounded-xl p-2.5 space-y-1.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-1">
+            <span class="font-extrabold text-emerald-950">${escH(ed.name)}${ed.variant ? ` <span class="text-[10px] text-cyan-700">(${escH(ed.variant)})</span>` : ""}</span>
+            <span class="text-[10px] font-bold text-stone-600">${storeStyle(ed.store).emoji} ${escH(ed.store)} • ${escH(linesDesc)}</span>
+          </div>
+          ${ed.stockConflict ? `<div class="text-[10px] font-bold text-amber-800">⚠️ Une ligne est déjà cochée (au stock) : gardez séparé ou décochez-la d'abord.</div>` : ""}
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" onclick="setReviewExactDup('${t}', '${gk}', 'separate')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${ed.mode === "separate" ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-700 border-stone-200 hover:bg-stone-100"}">Garder séparés</button>
+            ${!ed.stockConflict ? `<button type="button" onclick="setReviewExactDup('${t}', '${gk}', 'merge')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${ed.mode === "merge" ? "bg-emerald-600 text-white border-emerald-700" : "bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50"}">Fusionner → ${escH(fmtReviewQty(ed.totalQty, ed.unit))}</button>` : ""}
+          </div>
+        </div>`;
+      }).join("")}
+    </div>`);
+  }
+
+  if (variantDecisions.length) {
+    parts.push(`<div class="space-y-1.5">
+      <div class="text-[10px] font-black uppercase text-cyan-800">📦 Conditionnements différents (même magasin) (${variantDecisions.length})</div>
+      ${variantDecisions.map(vd => {
+        const gk = escA(vd.groupKey);
+        return `<div class="bg-cyan-50/60 border border-cyan-200 rounded-xl p-2.5 space-y-1.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-1">
+            <span class="font-extrabold text-cyan-950">${escH(vd.name)}</span>
+            <span class="text-[10px] font-bold text-cyan-800">${storeStyle(vd.store).emoji} ${escH(vd.store)} • ${vd.items.map(x => `${fmtReviewQty(x.qty, x.unit)} [${x.variant || "sans précision"}]`).join(" + ")}</span>
+          </div>
+          ${vd.stockConflict ? `<div class="text-[10px] font-bold text-amber-800">⚠️ Une ligne est déjà cochée (au stock) : fusion bloquée.</div>` : ""}
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" onclick="setReviewVariantChoice('${t}', '${gk}', 'separate')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${vd.mode === "separate" ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-700 border-stone-200"}">Garder séparés</button>
+            ${!vd.stockConflict ? vd.variants.map(v => {
+              const val = v || "__none__";
+              const lbl = v ? v : "Sans précision";
+              return `<button type="button" onclick="setReviewVariantChoice('${t}', '${gk}', '${escA(val)}')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${vd.mode === val ? "bg-cyan-600 text-white border-cyan-700" : "bg-white text-cyan-800 border-cyan-200 hover:bg-cyan-100"}">Fusionner (${escH(lbl)}) → ${escH(fmtReviewQty(vd.totalQty, vd.unit))}</button>`;
+            }).join("") : ""}
+          </div>
+        </div>`;
+      }).join("")}
+    </div>`);
+  }
+
+  if (multiDecisions.length) {
+    parts.push(`<div class="space-y-1.5">
+      <div class="text-[10px] font-black uppercase text-indigo-700">🔄 Unités différentes (même magasin) (${multiDecisions.length})</div>
+      ${multiDecisions.map(d => {
+        const sepLabel = d.items.map(x => fmtReviewQty(x.qty, x.unit)).join(" + ");
+        const factorInputsHtml = d.factorSpecs.map(sp => {
+          const sf = escA(sp.saveField || "");
+          const pu = escA(sp.packUnit || "");
+          const pw = escA(sp.packWord || "");
+          const gk = escA(d.groupKey);
+          const ek = escA(d.effKey);
+          const pk = escA(sp.pairKey);
+          return `<label class="inline-flex items-center gap-1 bg-white border border-indigo-100 rounded-lg px-1.5 py-0.5">
+            <span>${escH(sp.label)}</span>
+            <input type="number" step="any" min="0.01" value="${sp.value}" onchange="setGenMultiFactor('${gk}', '${ek}', '${pk}', this.value, '${sf}', '${pu}', '${pw}', '${t}')" class="w-12 text-center font-bold text-indigo-900 outline-none bg-stone-50 rounded">
+            <span>${escH(sp.unit)}</span>
+          </label>`;
+        }).join("");
+        return `<div class="bg-indigo-50/60 border border-indigo-200 rounded-xl p-2.5 space-y-1.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-1">
+            <span class="font-extrabold text-indigo-950">${escH(d.name)}</span>
+            <span class="text-[10px] font-bold text-indigo-700">${storeStyle(d.store).emoji} ${escH(d.store)} • ${escH(sepLabel)}</span>
+          </div>
+          ${d.stockConflict ? `<div class="text-[10px] font-bold text-amber-800">⚠️ Une ligne est déjà cochée (au stock) : fusion bloquée.</div>` : ""}
+          ${d.ambiguousPiece ? `<div class="text-[10px] text-amber-800 font-semibold">⚠️ « pièce(s) » peut désigner 1 paquet/brique/pot — ajustez la valeur ci-dessous si besoin.</div>` : ""}
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" onclick="setGenMultiChoice('${escA(d.groupKey)}', 'separate', '${t}')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${d.mode === "separate" ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-700 border-stone-200 hover:bg-stone-100"}">Garder séparé</button>
+            ${!d.stockConflict ? d.feasibleOptions.map(o => `<button type="button" onclick="setGenMultiChoice('${escA(d.groupKey)}', '${escA(o.targetUnit)}', '${t}')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${d.mode === o.targetUnit ? "bg-indigo-600 text-white border-indigo-700" : "bg-white text-indigo-800 border-indigo-200 hover:bg-indigo-100"}">Fusionner → ${escH(o.labelTxt)}</button>`).join("") : ""}
+          </div>
+          ${factorInputsHtml ? `<div class="flex flex-wrap items-center gap-2 pt-0.5 text-[10px] text-stone-600">${factorInputsHtml}</div>` : ""}
+        </div>`;
+      }).join("")}
+    </div>`);
+  }
+
+  if (aisleDecisions.length) {
+    parts.push(`<div class="space-y-1.5">
+      <div class="text-[10px] font-black uppercase text-stone-600">🏷️ Rayons différents à trancher (${aisleDecisions.length})</div>
+      ${aisleDecisions.map(ad => `<div class="bg-white border border-stone-300 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-1.5 text-xs">
+        <span class="font-extrabold text-stone-800">${escH(ad.name)} <span class="text-[10px] text-stone-500">(${escH(ad.store)})</span></span>
+        <div class="flex flex-wrap gap-1">
+          ${ad.candidates.map(c => `<button type="button" onclick="setReviewAisleChoice('${t}', '${escA(ad.aisleKey)}', '${escA(c)}')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${ad.chosen === c ? "bg-stone-800 text-white border-stone-800" : "bg-stone-50 text-stone-700 border-stone-200"}">${escH(c)}</button>`).join("")}
+        </div>
+      </div>`).join("")}
+    </div>`);
+  }
+
+  return parts.join("");
+}
+
+function renderGenReviewStep1(listEl) {
+  const flt = pendingReview.step1Filter || "all";
+  const autoCount = pendingReview.rawItems.filter(it => it._prefSource === "auto").length;
+  const pills = [
+    `<button type="button" onclick="setGenStep1Filter('all')" class="px-2.5 py-1 rounded-lg text-[10px] font-bold border ${flt === "all" ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-600 border-stone-200"}">Tous (${pendingReview.rawItems.length})</button>`,
+    `<button type="button" onclick="setGenStep1Filter('auto')" class="px-2.5 py-1 rounded-lg text-[10px] font-bold border ${flt === "auto" ? "bg-amber-600 text-white border-amber-700" : "bg-amber-50 text-amber-900 border-amber-200"}">Non mémorisés (${autoCount})</button>`
+  ].concat(stores.map(s => {
+    const c = pendingReview.rawItems.filter(it => it.store === s).length;
+    return `<button type="button" onclick="setGenStep1Filter('${escA(s)}')" class="px-2.5 py-1 rounded-lg text-[10px] font-bold border ${flt === s ? "bg-orange-500 text-white border-orange-600" : "bg-white text-stone-600 border-stone-200"}">${storeStyle(s).emoji} ${escH(s)} (${c})</button>`;
+  }));
+
+  const parts = [
+    `<div class="bg-orange-50/70 border border-orange-200 rounded-xl px-3 py-2 text-[11px] text-orange-950">
+      <strong>Étape 1 :</strong> vérifiez d'abord dans quel magasin vous achetez chaque produit. L'étape <strong>2. Harmoniser</strong> recalculera ensuite les doublons, unités et arrondis <em>par magasin</em>.
+    </div>`,
+    `<div class="flex flex-wrap gap-1.5">${pills.join("")}</div>`
+  ];
+
+  const itemsShown = pendingReview.rawItems.filter(it => {
+    if (flt === "auto") return it._prefSource === "auto";
+    if (flt !== "all") return it.store === flt;
+    return true;
+  });
+
+  if (!itemsShown.length) {
+    parts.push(`<div class="text-xs text-stone-400 italic text-center py-6 bg-white rounded-xl border border-stone-200">Aucun article pour ce filtre.</div>`);
+  } else {
+    stores.forEach(stName => {
+      const group = itemsShown.filter(it => it.store === stName);
+      if (!group.length) return;
+      const st = storeStyle(stName);
+      parts.push(`<section class="bg-white border ${st.border} rounded-xl overflow-hidden">
+        <div class="${st.head} px-3 py-2 flex items-center justify-between text-xs font-extrabold">
+          <span>${st.emoji} ${escH(stName)}</span>
+          <span class="bg-white/80 text-stone-800 px-2 py-0.5 rounded-full text-[10px]">${group.length} ligne(s)</span>
+        </div>
+        <div class="divide-y divide-stone-100">
+          ${group.map(it => {
+            const stOpts = stores.map(s => `<option value="${escH(s)}" ${s === it.store ? "selected" : ""}>${escH(s)}</option>`).join("");
+            const aisleList = aislesConfig[it.store] || ["Autres"];
+            const aisleOpts = aisleList.map((a, idx) => `<option value="${escH(a)}" ${a === it.aisle ? "selected" : ""}>${idx + 1}. ${escH(a)}</option>`).join("");
+            const badge = it._prefSource === "auto"
+              ? `<span class="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 border border-amber-200">deviné</span>`
+              : (it._prefSource === "edited" ? `<span class="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800">modifié</span>` : "");
+            return `<div class="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-1.5 font-extrabold text-stone-900">
+                  <span>${escH(it.name)}</span>
+                  <span class="text-orange-700 font-black">${escH(fmtReviewQty(it.qty, it.unit))}</span>
+                  ${it.variant ? `<span class="text-[10px] font-bold text-cyan-700">📦 ${escH(it.variant)}</span>` : ""}
+                  ${it.checked ? `<span class="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800">déjà coché ✓</span>` : ""}
+                  ${badge}
+                </div>
+                ${(it.sources || []).length ? `<div class="text-[10px] text-stone-400 truncate">${escH(it.sources.join(" • "))}</div>` : ""}
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <select onchange="setGenRawItemStore(${it._rawIdx}, this.value)" class="px-2 py-1 border border-stone-200 rounded-lg text-[11px] font-bold bg-stone-50">${stOpts}</select>
+                <select onchange="setGenRawItemAisle(${it._rawIdx}, this.value)" class="px-2 py-1 border border-stone-200 rounded-lg text-[11px] bg-stone-50 max-w-[130px]">${aisleOpts}</select>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>
+      </section>`);
+    });
+  }
+
+  listEl.innerHTML = parts.join("");
+}
+
+function renderGenReviewStep2(listEl, model) {
+  const {
+    problemDecisions, multiStoreDecisions, nameDecisions,
+    exactDupDecisions, variantDecisions, multiDecisions,
+    roundDecisions, packDecisions
+  } = model;
   const parts = [];
 
-  if (multiDecisions.length || roundDecisions.length) {
-    parts.push(`<div class="space-y-2 pb-2 border-b border-stone-200">
-      <div class="text-[10px] font-black uppercase text-indigo-700">🔄 Unités &amp; arrondis proposés (${multiDecisions.length + roundDecisions.length})</div>`);
+  const pills = [];
+  if (problemDecisions.length) pills.push(`<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">🩺 ${problemDecisions.length} anomalie(s)</span>`);
+  if (multiStoreDecisions.length) pills.push(`<span class="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-200">🏪 ${multiStoreDecisions.length} multi-magasins</span>`);
+  if (nameDecisions.length) pills.push(`<span class="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200">🧬 ${nameDecisions.length} nom(s) proche(s)</span>`);
+  if (exactDupDecisions.length) pills.push(`<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">👯 ${exactDupDecisions.length} doublon(s) exact(s)</span>`);
+  if (variantDecisions.length) pills.push(`<span class="px-2 py-0.5 rounded-full bg-cyan-100 text-cyan-800 border border-cyan-200">📦 ${variantDecisions.length} conditionnement(s)</span>`);
+  if (multiDecisions.length) pills.push(`<span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">🔄 ${multiDecisions.length} unité(s) mixte(s)</span>`);
+  if (aisleDecisions.length) pills.push(`<span class="px-2 py-0.5 rounded-full bg-stone-200 text-stone-800 border border-stone-300">🏷️ ${aisleDecisions.length} rayon(s)</span>`);
+  if (roundDecisions.length) pills.push(`<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200">⚖️ ${roundDecisions.length} arrondi(s)</span>`);
 
-    multiDecisions.forEach(d => {
-      const sepLabel = d.items.map(x => fmtReviewQty(x.qty, x.unit)).join(" + ");
-      const factorInputsHtml = d.factorSpecs.map(sp => {
-        const sf = escA(sp.saveField || "");
-        const pu = escA(sp.packUnit || "");
-        const pw = escA(sp.packWord || "");
-        const ek = escA(d.effKey);
-        const pk = escA(sp.pairKey);
-        return `<label class="inline-flex items-center gap-1 bg-white border border-indigo-100 rounded-lg px-1.5 py-0.5">
-          <span>${escH(sp.label)}</span>
-          <input type="number" step="any" min="0.01" value="${sp.value}" onchange="setGenMultiFactor('${ek}', '${pk}', this.value, '${sf}', '${pu}', '${pw}')" class="w-12 text-center font-bold text-indigo-900 outline-none bg-stone-50 rounded">
-          <span>${escH(sp.unit)}</span>
-        </label>`;
-      }).join("");
-      parts.push(`<div class="bg-indigo-50/60 border border-indigo-200 rounded-xl p-2.5 space-y-1.5 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-1">
-          <span class="font-extrabold text-indigo-950">${escH(d.name)}</span>
-          <span class="text-[10px] font-bold text-indigo-700">${escH(sepLabel)}</span>
-        </div>
-        ${d.ambiguousPiece ? `<div class="text-[10px] text-amber-800 font-semibold">⚠️ « pièce(s) » peut désigner 1 paquet/brique/pot — ajustez la valeur ci-dessous si besoin.</div>` : ""}
-        <div class="flex flex-wrap gap-1.5">
-          <button type="button" onclick="setGenMultiChoice('${escA(d.effKey)}', 'separate')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${d.mode === "separate" ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-700 border-stone-200 hover:bg-stone-100"}">Garder séparé</button>
-          ${d.feasibleOptions.map(o => `<button type="button" onclick="setGenMultiChoice('${escA(d.effKey)}', '${escA(o.targetUnit)}')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${d.mode === o.targetUnit ? "bg-indigo-600 text-white border-indigo-700" : "bg-white text-indigo-800 border-indigo-200 hover:bg-indigo-100"}">Fusionner → ${escH(o.labelTxt)}</button>`).join("")}
-        </div>
-        ${factorInputsHtml ? `<div class="flex flex-wrap items-center gap-2 pt-0.5 text-[10px] text-stone-600">${factorInputsHtml}</div>` : ""}
-      </div>`);
-    });
+  if (pills.length) {
+    parts.push(`<div class="flex flex-wrap items-center gap-1.5 text-[10px] font-black pb-1">${pills.join("")}</div>`);
+  } else {
+    parts.push(`<div class="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-3 py-2 text-xs font-bold">✅ Aucun doublon, conflit entre magasins ni anomalie détecté ! Vous pouvez passer à l'étape 3.</div>`);
+  }
 
-    roundDecisions.forEach(rd => {
-      const gapNote = rd.maxDayGap !== null && rd.maxDayGap > 0
-        ? ` — ${rd.maxDayGap} j d'écart`
-        : "";
-      const cumulLabel = rd.hasPerMealSplit ? "Cumul (entame)" : "Arrondir";
-      parts.push(`<div class="bg-amber-50/70 border border-amber-300 rounded-xl p-2.5 space-y-1.5 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-1">
-          <span class="font-extrabold text-amber-950">${escH(rd.name)} <span class="text-[10px] font-semibold text-amber-800">(${escH(String(rd.exactQty).replace(".", ","))} ${escH(rd.unit)})</span></span>
-          ${rd.hasPerMealSplit && rd.recommended === "per_meal" ? `<span class="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-amber-200 text-amber-950">recommandé : ${rd.perMealCeil}</span>` : ""}
-        </div>
-        ${rd.breakdown.length ? `<div class="text-[10px] text-stone-600">${escH(rd.breakdown.join(" • "))}${escH(gapNote)}</div>` : ""}
-        <div class="flex flex-wrap gap-1.5">
-          ${rd.hasPerMealSplit ? `<button type="button" onclick="setGenRoundChoice('${escA(rd.itemKey)}', '${escA(rd.effKey)}', 'per_meal')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${rd.mode === "per_meal" ? "bg-amber-600 text-white border-amber-700" : "bg-white text-amber-900 border-amber-200 hover:bg-amber-100"}">Par repas : ${rd.perMealCeil} ${escH(rd.unit)}</button>` : ""}
-          ${(rd.hasFractionalTotal || rd.hasPerMealSplit) ? `<button type="button" onclick="setGenRoundChoice('${escA(rd.itemKey)}', '${escA(rd.effKey)}', 'sum_ceil')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${rd.mode === "sum_ceil" ? "bg-emerald-600 text-white border-emerald-700" : "bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50"}">${cumulLabel} : ${rd.sumCeil} ${escH(rd.unit)}</button>` : ""}
-          ${rd.hasFractionalTotal ? `<button type="button" onclick="setGenRoundChoice('${escA(rd.itemKey)}', '${escA(rd.effKey)}', 'exact')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${rd.mode === "exact" ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-600 border-stone-200 hover:bg-stone-100"}">Exact : ${escH(String(rd.exactQty).replace(".", ","))} ${escH(rd.unit)}</button>` : ""}
-        </div>
-      </div>`);
-    });
+  const issuesHtml = buildReviewIssuesHtml(model, "gen");
+  if (issuesHtml) {
+    parts.push(`<div class="space-y-2.5">${issuesHtml}</div>`);
+    if (problemDecisions.length || nameDecisions.some(n => n.mode === "merge")) {
+      parts.push(`<label class="flex items-center gap-2 text-[10px] font-bold text-stone-600 bg-white border border-stone-200 rounded-xl px-2.5 py-1.5 cursor-pointer">
+        <input type="checkbox" ${pendingReview.applyFixesToMeals ? "checked" : ""} onchange="if(pendingReview) pendingReview.applyFixesToMeals = this.checked" class="accent-purple-600 w-3.5 h-3.5">
+        Appliquer aussi les corrections / renommages dans les recettes (sinon liste de courses uniquement)
+      </label>`);
+    }
+  }
 
-    parts.push(`</div>`);
+  if (roundDecisions.length) {
+    parts.push(`<div class="space-y-1.5 pt-2 border-t border-stone-200">
+      <div class="text-[10px] font-black uppercase text-amber-800">⚖️ Arrondis par repas vs cumul (par magasin) (${roundDecisions.length})</div>
+      ${roundDecisions.map(rd => {
+        const gapNote = rd.maxDayGap !== null && rd.maxDayGap > 0 ? ` — ${rd.maxDayGap} j d'écart` : "";
+        const cumulLabel = rd.hasPerMealSplit ? "Cumul (entame)" : "Arrondir";
+        return `<div class="bg-amber-50/70 border border-amber-300 rounded-xl p-2.5 space-y-1.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-1">
+            <span class="font-extrabold text-amber-950">${escH(rd.name)} <span class="text-[10px] font-semibold text-amber-800">(${escH(String(rd.exactQty).replace(".", ","))} ${escH(rd.unit)} • ${escH(rd.store)})</span></span>
+            ${rd.hasPerMealSplit && rd.recommended === "per_meal" ? `<span class="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-amber-200 text-amber-950">recommandé : ${rd.perMealCeil}</span>` : ""}
+          </div>
+          ${rd.breakdown.length ? `<div class="text-[10px] text-stone-600">${escH(rd.breakdown.join(" • "))}${escH(gapNote)}</div>` : ""}
+          <div class="flex flex-wrap gap-1.5">
+            ${rd.hasPerMealSplit ? `<button type="button" onclick="setGenRoundChoice('${escA(rd.itemKey)}', '${escA(rd.effKey)}', 'per_meal')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${rd.mode === "per_meal" ? "bg-amber-600 text-white border-amber-700" : "bg-white text-amber-900 border-amber-200 hover:bg-amber-100"}">Par repas : ${rd.perMealCeil} ${escH(rd.unit)}</button>` : ""}
+            ${(rd.hasFractionalTotal || rd.hasPerMealSplit) ? `<button type="button" onclick="setGenRoundChoice('${escA(rd.itemKey)}', '${escA(rd.effKey)}', 'sum_ceil')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${rd.mode === "sum_ceil" ? "bg-emerald-600 text-white border-emerald-700" : "bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50"}">${cumulLabel} : ${rd.sumCeil} ${escH(rd.unit)}</button>` : ""}
+            ${rd.hasFractionalTotal ? `<button type="button" onclick="setGenRoundChoice('${escA(rd.itemKey)}', '${escA(rd.effKey)}', 'exact')" class="px-2 py-1 rounded-lg text-[10px] font-bold border ${rd.mode === "exact" ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-600 border-stone-200 hover:bg-stone-100"}">Exact : ${escH(String(rd.exactQty).replace(".", ","))} ${escH(rd.unit)}</button>` : ""}
+          </div>
+        </div>`;
+      }).join("")}
+    </div>`);
   }
 
   if (packDecisions.length) {
@@ -1252,6 +2254,7 @@ function renderGenReview(preserveScroll = false) {
             <div class="min-w-0 flex-1">
               <div class="font-extrabold text-stone-900 flex flex-wrap items-center gap-1">
                 <span>${escH(pd.name)}</span>
+                <span class="text-[9px] text-stone-500">(${escH(pd.store)})</span>
                 ${pd.fromStock ? `<span class="text-[9px] px-1.5 py-0.2 rounded-full bg-cyan-100 text-cyan-800 font-black">format stock</span>` : ""}
               </div>
               <div class="flex flex-wrap items-center gap-1 text-[10px] text-stone-500 mt-0.5">
@@ -1271,60 +2274,161 @@ function renderGenReview(preserveScroll = false) {
     </details>`);
   }
 
-  parts.push(`<div class="text-[10px] font-black uppercase text-stone-500 pt-0.5">🛒 Articles à acheter (${effectiveItems.length})</div>`);
-  parts.push(effectiveItems.map(it => {
-    const hasExact = it._stockTotal > 0;
-    const hasNear = it._nearStock && it._nearStock.length > 0;
-    const nearTxt = hasNear ? it._nearStock.map(s => {
-      const f = defaultConversionFactor(it.name, it.normKey, s.unit, it.unit);
-      const eq = (f && s.unit !== it.unit && f > 0) ? ` ≈ ${fmtReviewQty(roundNiceQty(s.qty * f, it.unit), it.unit)}` : "";
-      return `${s.name} (${fmtStockQty(s)}${eq})`;
-    }).join(", ") : "";
-    const metaNotes = [];
-    if (it._mergedFrom) metaNotes.push(`🔗 ${it._mergedFrom}`);
-    if (it._roundNote) metaNotes.push(it._roundNote);
-    if (it._packNote) metaNotes.push(`📦 ${it._packNote}`);
+  listEl.innerHTML = parts.join("");
+}
 
-    return `
-      <div class="flex items-start gap-2 bg-white border ${hasNear && !hasExact ? "border-amber-300 bg-amber-50/30" : (it._mergedFrom || it._packNote ? "border-cyan-200" : "border-stone-200")} rounded-xl p-2.5">
-        <input type="checkbox" id="gr-buy-${it.reviewId}" ${it._buy ? "checked" : ""} onchange="onGenBuyToggle('${escA(it._itemKey)}', this.checked)" class="mt-1 accent-emerald-600 w-4 h-4 shrink-0">
-        <div class="flex-1 min-w-0">
-          <div class="text-xs font-extrabold text-stone-900 flex flex-wrap items-center gap-1.5">
-            <span>${escH(it.name)}</span>
-            <span class="text-orange-700 font-black">${fmtReviewQty(it.qty, it.unit)}</span>
-          </div>
-          ${metaNotes.length ? `<div class="text-[10px] font-bold text-indigo-700">${escH(metaNotes.join(" • "))}</div>` : ""}
-          <div class="text-[10px] text-stone-500">${(it.sources || []).length ? escH(it.sources.join(" • ")) : ""}</div>
-          ${hasExact ? `<div class="text-[10px] font-bold text-cyan-700">🧊 En stock : ${fmtReviewQty(it._stockTotal, it.unit)} → reste à acheter : ${fmtReviewQty(Math.max(0, it.qty - it._stockTotal), it.unit)}</div>` : ""}
-          ${hasNear ? `<div class="text-[10px] font-bold text-amber-700">💡 Produit proche en stock : ${escH(nearTxt)} (décochez si vous utilisez le stock)</div>` : ""}
-        </div>
-        ${hasExact ? `<label class="flex items-center gap-1 shrink-0 text-[10px] font-bold text-cyan-700 bg-cyan-50 border border-cyan-200 rounded-lg px-2 py-1"><input type="checkbox" id="gr-stock-${it.reviewId}" ${it._deductStock ? "checked" : ""} onchange="onGenStockToggle('${escA(it._itemKey)}', this.checked)" class="accent-cyan-600 w-3.5 h-3.5">déduire</label>` : ""}
-      </div>`;
-  }).join(""));
+function renderGenReviewStep3(listEl, effectiveItems) {
+  const parts = [`<div class="bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 text-[11px] text-emerald-950">
+    <strong>Étape 3 :</strong> aperçu final par magasin et rayon avec <strong>stock partagé</strong> (un produit en stock n'est jamais déduit deux fois). Décochez ce que vous ne voulez pas acheter.
+  </div>`];
+
+  stores.forEach(stName => {
+    const storeItems = effectiveItems.filter(it => it.store === stName);
+    if (!storeItems.length) return;
+    const st = storeStyle(stName);
+    const order = aislesConfig[stName] || [];
+    const grouped = {};
+    storeItems.forEach(it => {
+      const a = order.includes(it.aisle) ? it.aisle : "Autres";
+      (grouped[a] = grouped[a] || []).push(it);
+    });
+    const sortedAisles = [...order, ...(order.includes("Autres") ? [] : ["Autres"])].filter(a => grouped[a] && grouped[a].length);
+
+    parts.push(`<section class="bg-white border ${st.border} rounded-xl overflow-hidden">
+      <div class="${st.head} px-3 py-2 flex items-center justify-between text-xs font-extrabold">
+        <span>${st.emoji} ${escH(stName)}</span>
+        <span class="bg-white/80 text-stone-800 px-2 py-0.5 rounded-full text-[10px]">${storeItems.filter(x => x._buy).length} / ${storeItems.length} à acheter</span>
+      </div>
+      <div class="p-2.5 space-y-2.5">
+        ${sortedAisles.map(aisle => `<div class="space-y-1.5">
+          <div class="text-[10px] font-black uppercase text-stone-500 border-b border-stone-100 pb-0.5">${escH(aisle)}</div>
+          ${grouped[aisle].map(it => {
+            const hasExact = it._stockTotal > 0;
+            const hasNear = it._nearStock && it._nearStock.length > 0;
+            const nearTxt = hasNear ? it._nearStock.map(s => {
+              const f = defaultConversionFactor(it.name, it.normKey, s.unit, it.unit);
+              const eq = (f && s.unit !== it.unit && f > 0) ? ` ≈ ${fmtReviewQty(roundNiceQty(s.qty * f, it.unit), it.unit)}` : "";
+              return `${s.name} (${fmtStockQty(s)}${eq})`;
+            }).join(", ") : "";
+            const metaNotes = [];
+            if (it._fixedFrom) metaNotes.push(`corrigé depuis « ${it._fixedFrom} »`);
+            if (it._storeNote) metaNotes.push(`🏪 ${it._storeNote}`);
+            if (it._harmNote) metaNotes.push(`🧬 ${it._harmNote}`);
+            if (it._variantNote) metaNotes.push(`📦 ${it._variantNote}`);
+            if (it._mergedFrom) metaNotes.push(`🔗 ${it._mergedFrom}`);
+            if (it._roundNote) metaNotes.push(it._roundNote);
+            if (it._packNote) metaNotes.push(`📦 ${it._packNote}`);
+
+            const remBuy = (it._deductStock && hasExact) ? Math.max(0, Math.round((it.qty - it._stockTotal) * 100) / 100) : it.qty;
+            return `<div class="flex items-start gap-2 bg-stone-50/50 border ${hasNear && !hasExact ? "border-amber-300 bg-amber-50/30" : (it._harmNote || it._mergedFrom || it._packNote || it._fixedFrom || it._storeNote ? "border-purple-200" : "border-stone-200")} rounded-xl p-2">
+              <input type="checkbox" id="gr-buy-${it.reviewId}" ${it._buy ? "checked" : ""} onchange="onGenBuyToggle('${escA(it._itemKey)}', this.checked)" class="mt-1 accent-emerald-600 w-4 h-4 shrink-0">
+              <div class="flex-1 min-w-0">
+                <div class="text-xs font-extrabold text-stone-900 flex flex-wrap items-center gap-1.5">
+                  <span>${escH(it.name)}</span>
+                  <span class="text-orange-700 font-black">${fmtReviewQty(it.qty, it.unit)}</span>
+                  ${it.variant ? `<span class="text-[10px] font-bold text-cyan-700">📦 ${escH(it.variant)}</span>` : ""}
+                  ${it.checked ? `<span class="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800">déjà coché ✓</span>` : ""}
+                </div>
+                ${metaNotes.length ? `<div class="text-[10px] font-bold text-indigo-700">${escH(metaNotes.join(" • "))}</div>` : ""}
+                ${(it.sources || []).length ? `<div class="text-[10px] text-stone-500">${escH(it.sources.join(" • "))}</div>` : ""}
+                ${hasExact ? `<div class="text-[10px] font-bold text-cyan-700">🧊 Stock dispo : ${fmtReviewQty(it._stockTotal, it.unit)}${it._stockAlreadyAllocated > 0 ? ` (sur ${fmtReviewQty(it._stockGrossTotal, it.unit)} total, ${fmtReviewQty(it._stockAlreadyAllocated, it.unit)} déjà affecté)` : ""} → reste à acheter : ${fmtReviewQty(remBuy, it.unit)}</div>` : (it._stockGrossTotal > 0 && !it.checked ? `<div class="text-[10px] font-bold text-stone-400">🧊 Stock (${fmtReviewQty(it._stockGrossTotal, it.unit)}) déjà intégralement affecté à une autre enseigne.</div>` : "")}
+                ${hasNear ? `<div class="text-[10px] font-bold text-amber-700">💡 Produit proche en stock : ${escH(nearTxt)} (décochez si vous utilisez le stock)</div>` : ""}
+              </div>
+              ${hasExact ? `<label class="flex items-center gap-1 shrink-0 text-[10px] font-bold text-cyan-700 bg-cyan-50 border border-cyan-200 rounded-lg px-2 py-1"><input type="checkbox" id="gr-stock-${it.reviewId}" ${it._deductStock ? "checked" : ""} onchange="onGenStockToggle('${escA(it._itemKey)}', this.checked)" class="accent-cyan-600 w-3.5 h-3.5">déduire</label>` : ""}
+            </div>`;
+          }).join("")}
+        </div>`).join("")}
+      </div>
+    </section>`);
+  });
+
+  listEl.innerHTML = parts.join("");
+}
+
+function renderGenReview(preserveScroll = false) {
+  if (!pendingReview) return;
+  const listEl = document.getElementById("gen-review-list");
+  const prevScroll = (preserveScroll && listEl) ? listEl.scrollTop : 0;
+
+  const model = computeEffectiveReviewModel(pendingReview);
+  pendingReview.items = model.effectiveItems;
+  pendingReview._lastModel = model;
+
+  const step = pendingReview.step || 1;
+  const nIssues = totalHarmIssuesCount(model);
+  const autoCount = pendingReview.rawItems.filter(it => it._prefSource === "auto").length;
+
+  const complete = pendingReview.mode !== "replace";
+  const curCount = shoppingList.length;
+  const subEl = document.getElementById("gen-review-subtitle");
+  if (subEl) {
+    subEl.textContent = curCount === 0
+      ? "1. Répartissez les magasins → 2. Harmonisez → 3. Validez avec stock partagé."
+      : (complete
+        ? `Mode Compléter : garde les ${curCount} article(s) déjà en liste et ajoute ce qui manque.`
+        : `Mode Remplacer : remplace les anciens plats (${curCount} art. en liste) — manuels/récurrents conservés.`);
+  }
+
+  const bc = document.getElementById("gr-mode-complete-btn");
+  const br = document.getElementById("gr-mode-replace-btn");
+  if (bc && br) {
+    bc.className = `text-[10px] font-black px-2 py-0.5 rounded-full border ${complete ? "border-emerald-300 bg-emerald-50 text-emerald-700" : "border-stone-200 bg-white text-stone-400"}`;
+    br.className = `text-[10px] font-black px-2 py-0.5 rounded-full border ${!complete ? "border-amber-300 bg-amber-50 text-amber-700" : "border-stone-200 bg-white text-stone-400"}`;
+  }
+
+  const s1 = document.getElementById("gr-step-btn-1");
+  const s2 = document.getElementById("gr-step-btn-2");
+  const s3 = document.getElementById("gr-step-btn-3");
+  if (s1) {
+    s1.textContent = autoCount > 0 ? `1. Magasins (${autoCount} ?)` : "1. Magasins ✓";
+    s1.className = `py-1.5 px-2 rounded-xl text-[11px] font-extrabold border transition truncate ${step === 1 ? "border-orange-400 bg-orange-500 text-white" : "border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100"}`;
+  }
+  if (s2) {
+    s2.textContent = nIssues > 0 ? `2. Harmoniser (${nIssues})` : "2. Harmoniser ✓";
+    s2.className = `py-1.5 px-2 rounded-xl text-[11px] font-extrabold border transition truncate ${step === 2 ? "border-purple-400 bg-purple-600 text-white" : (nIssues > 0 ? "border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100" : "border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100")}`;
+  }
+  if (s3) {
+    s3.textContent = `3. Valider (${model.effectiveItems.length})`;
+    s3.className = `py-1.5 px-2 rounded-xl text-[11px] font-extrabold border transition truncate ${step === 3 ? "border-emerald-500 bg-emerald-600 text-white" : "border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100"}`;
+  }
+
+  const bulkEl = document.getElementById("gen-review-bulk-btns");
+  const backBtn = document.getElementById("gr-footer-back-btn");
+  const nextBtn = document.getElementById("gr-footer-next-btn");
+  const applyBtn = document.getElementById("gr-footer-apply-btn");
+  if (bulkEl) bulkEl.classList.toggle("hidden", step !== 3);
+  if (backBtn) {
+    backBtn.setAttribute("onclick", "stepGenReviewBack()");
+    backBtn.textContent = step === 1 ? "Annuler" : (step === 2 ? "← Magasins" : "← Harmoniser");
+  }
+  if (nextBtn) {
+    nextBtn.classList.toggle("hidden", step === 3);
+    nextBtn.textContent = step === 1
+      ? (nIssues > 0 ? `Suivant : Harmoniser (${nIssues}) →` : "Suivant : Harmoniser →")
+      : "Suivant : Valider →";
+  }
+  if (applyBtn) applyBtn.classList.toggle("hidden", step !== 3);
 
   if (listEl) {
-    listEl.innerHTML = parts.join("");
+    if (step === 1) renderGenReviewStep1(listEl);
+    else if (step === 2) renderGenReviewStep2(listEl, model);
+    else renderGenReviewStep3(listEl, model.effectiveItems);
     if (preserveScroll) listEl.scrollTop = prevScroll;
   }
+
   document.getElementById("gen-review-modal").classList.remove("hidden");
 }
 
 function grToggleAllBuy(on) {
   if (!pendingReview) return;
-  pendingReview.items.forEach(it => {
-    pendingReview.buyOverrides[it._itemKey] = !!on;
-    const el = document.getElementById(`gr-buy-${it.reviewId}`);
-    if (el) el.checked = !!on;
-  });
+  pendingReview.items.forEach(it => { pendingReview.buyOverrides[it._itemKey] = !!on; });
+  renderGenReview(true);
 }
 
 function grToggleAllStock(on) {
   if (!pendingReview) return;
-  pendingReview.items.forEach(it => {
-    pendingReview.stockOverrides[it._itemKey] = !!on;
-    const el = document.getElementById(`gr-stock-${it.reviewId}`);
-    if (el) el.checked = !!on;
-  });
+  pendingReview.items.forEach(it => { pendingReview.stockOverrides[it._itemKey] = !!on; });
+  renderGenReview(true);
 }
 
 function cancelGenReview() {
@@ -1340,10 +2444,120 @@ function rerunGenReview(mode) {
   generateShoppingList(scope, navigate, mode);
 }
 
+function applyRecipeFixesAndRenames(model, alsoRenameMeals, recordAcks = false) {
+  let nAlias = 0, nMealEdit = 0, nStorePref = 0;
+  if (!model) return { nAlias, nMealEdit, nStorePref };
+
+  (model.multiStoreDecisions || []).forEach(ms => {
+    if (ms.mode !== "separate" && ms.remember && !ms.stockConflict) {
+      const targetAisle = bestAisleForStore(ms.name, ms.mode, "");
+      rememberProductPref(ms.name, ms.mode, targetAisle, { deferSave: true, manual: true });
+      nStorePref++;
+    } else if (recordAcks && ms.mode === "separate") {
+      ms.items.forEach(it => { it.harmAck = [...new Set([...(it.harmAck || []), ms.sig])]; });
+    }
+  });
+
+  (model.nameDecisions || []).forEach(nd => {
+    if (nd.mode !== "merge" || !nd.canonical || nd.stockConflict) {
+      if (recordAcks && nd.mode === "separate") {
+        nd.items.forEach(it => { it.harmAck = [...new Set([...(it.harmAck || []), nd.sig])]; });
+      }
+      return;
+    }
+    const variants = nd.members.map(m => m.name).filter(n => n.toLowerCase().trim() !== nd.canonical.toLowerCase().trim());
+    if (nd.remember && variants.length) {
+      addAliasGroup(nd.canonical, variants);
+      nAlias++;
+    }
+    if (!nd.sameStore && nd.remember && nd.targetStore) {
+      const a = bestAisleForStore(nd.canonical, nd.targetStore, "");
+      rememberProductPref(nd.canonical, nd.targetStore, a, { deferSave: true, manual: true });
+      nStorePref++;
+    }
+    if (alsoRenameMeals) {
+      variants.forEach(v => { renameEverywhere(v, nd.canonical); nMealEdit++; });
+    }
+  });
+
+  if (recordAcks) {
+    (model.problemDecisions || []).forEach(pd => {
+      if (pd.action === "keep") {
+        const match = model.effectiveItems.find(x => x._rawIdx === pd.rawIdx);
+        if (match) match.harmAck = [...new Set([...(match.harmAck || []), pd.sig])];
+      }
+    });
+    (model.exactDupDecisions || []).forEach(ed => {
+      if (ed.mode === "separate") ed.items.forEach(it => { it.harmAck = [...new Set([...(it.harmAck || []), ed.sig])]; });
+    });
+    (model.variantDecisions || []).forEach(vd => {
+      if (vd.mode === "separate") vd.items.forEach(it => { it.harmAck = [...new Set([...(it.harmAck || []), vd.sig])]; });
+    });
+    (model.multiDecisions || []).forEach(md => {
+      if (md.mode === "separate") md.items.forEach(it => { it.harmAck = [...new Set([...(it.harmAck || []), md.sig])]; });
+    });
+  }
+
+  if (alsoRenameMeals) {
+    (model.problemDecisions || []).forEach(pd => {
+      if (pd.action === "drop") {
+        const low = pd.rawName.toLowerCase().trim();
+        meals.forEach(m => {
+          const before = (m.ingredients || []).length;
+          m.ingredients = (m.ingredients || []).filter(ing => !(ing && typeof ing.name === "string" && ing.name.trim().toLowerCase() === low));
+          if (m.ingredients.length !== before) nMealEdit++;
+        });
+      } else if (pd.action === "fix" && pd.fix && pd.fix.name) {
+        const low = pd.rawName.toLowerCase().trim();
+        meals.forEach(m => (m.ingredients || []).forEach(ing => {
+          if (ing && typeof ing.name === "string" && ing.name.trim().toLowerCase() === low) {
+            ing.name = String(pd.fix.name).trim();
+            if (parseFloat(pd.fix.qty) > 0 && pd.sources.length <= 1) {
+              ing.qty = parseFloat(pd.fix.qty);
+              if (pd.fix.unit) ing.unit = pd.fix.unit;
+            }
+            nMealEdit++;
+          }
+        }));
+      }
+    });
+  }
+
+  return { nAlias, nMealEdit, nStorePref };
+}
+
+function cleanTempReviewFields(it) {
+  const out = { ...it };
+  [
+    "reviewId", "_stockTotal", "_stockGrossTotal", "_stockAlreadyAllocated", "_stockWillDeduct", "_nearStock",
+    "_checkedInit", "_contribs", "_rawIdx", "_itemKey", "_mergedFrom", "_roundNote",
+    "_packNote", "_skipManualOverride", "_buy", "_deductStock", "_harmNote", "_fixedFrom",
+    "_origName", "_storeNote", "_variantNote", "_aislesSet", "_notes", "_prefSource", "_skipOv", "_mergedIds"
+  ].forEach(k => delete out[k]);
+  if (Array.isArray(out.harmAck) && !out.harmAck.length) delete out.harmAck;
+  return out;
+}
+
 function applyGenReview() {
   if (!pendingReview) return;
-  const { scope, navigate, slotTag, dirtyPrefs } = pendingReview;
+  const { scope, navigate, slotTag, dirtyPrefs, _lastModel, applyFixesToMeals } = pendingReview;
   const protectedSrc = s => /^(Récurrent|Ajout manuel|Tri Gemini|Import)/.test(s);
+
+  let nStorePref = 0;
+  Object.values(dirtyPrefs?.storePrefs || {}).forEach(sp => {
+    if (sp && sp.name && sp.store && sp.aisle) {
+      rememberProductPref(sp.name, sp.store, sp.aisle, { deferSave: true, manual: true });
+      nStorePref++;
+    }
+  });
+
+  const harmRes = applyRecipeFixesAndRenames(_lastModel, !!applyFixesToMeals, true);
+  nStorePref += harmRes.nStorePref;
+  if (nStorePref) saveProductPrefs();
+  if (harmRes.nAlias) saveAliasGroups();
+  if (harmRes.nMealEdit) {
+    saveMeals(); saveRecurring(); saveStock(); saveProductPrefs(); saveItemPrices();
+  }
 
   let prefsChanged = false;
   if (dirtyPrefs && typeof unitPrefs === "object" && unitPrefs) {
@@ -1363,17 +2577,14 @@ function applyGenReview() {
   if (prefsChanged && typeof saveUnitPrefs === "function") saveUnitPrefs();
 
   const finalItems = pendingReview.items.map(it => {
-    if (!document.getElementById(`gr-buy-${it.reviewId}`)?.checked) return null;
-    const deduct = document.getElementById(`gr-stock-${it.reviewId}`)?.checked;
+    if (!it._buy) return null;
+    const deduct = !!it._deductStock;
     const skipOv = !!it._skipManualOverride;
-    const out = { ...it };
-    delete out.reviewId; delete out._stockTotal; delete out._nearStock;
-    delete out._checkedInit; delete out._contribs; delete out._rawIdx;
-    delete out._itemKey; delete out._mergedFrom; delete out._roundNote;
-    delete out._packNote; delete out._skipManualOverride; delete out._buy; delete out._deductStock;
-    if (deduct && it._stockTotal > 0) {
-      const deductQty = Math.min(it._stockTotal, it.qty);
-      out.qty = Math.round((it.qty - deductQty) * 100) / 100;
+    const stockAvail = it._stockTotal || 0;
+    const out = cleanTempReviewFields(it);
+    if (deduct && stockAvail > 0 && !out.checked) {
+      const deductQty = Math.min(stockAvail, out.qty);
+      out.qty = Math.round((out.qty - deductQty) * 100) / 100;
       out.stockDeducted = true;
       out.stockDeductedQty = deductQty;
     }
@@ -1382,21 +2593,31 @@ function applyGenReview() {
     return out;
   }).filter(it => it && (it.qty > 0 || (it.sources || []).some(protectedSrc)));
 
+  const storesByNormUnit = {};
+  finalItems.forEach(fi => {
+    const k = `${fi.normKey}__${fi.unit}`;
+    if (!storesByNormUnit[k]) storesByNormUnit[k] = new Set();
+    storesByNormUnit[k].add(storeKeyNorm(fi.store));
+  });
+
   const prevList = shoppingList;
   shoppingList = finalizeQuantities(finalItems).map(it => {
     const skipOv = !!it._skipOv;
     delete it._skipOv;
-    const ovKey = `${it.normKey}__${it.unit}`;
-    const out = (!skipOv && manualQtyOverrides[ovKey] !== undefined)
-      ? { ...it, qty: manualQtyOverrides[ovKey], manualEdited: true }
-      : { ...it };
-    const pv = prevList.find(p => resolveAliasKey(p.normKey || p.name).key === it.normKey && normalizeShoppingUnit(p.unit).unit === normalizeShoppingUnit(it.unit).unit && (p.variant || "") === (it.variant || ""))
-      || prevList.find(p => resolveAliasKey(p.normKey || p.name).key === it.normKey && normalizeShoppingUnit(p.unit).unit === normalizeShoppingUnit(it.unit).unit);
+    const isSplit = (storesByNormUnit[`${it.normKey}__${it.unit}`]?.size || 0) > 1;
+    const ov = !skipOv ? lookupManualOverride(it.normKey, it.unit, it.store, isSplit) : null;
+    const out = ov ? { ...it, qty: ov.val, manualEdited: true } : { ...it };
+    const pv = prevList.find(p => resolveAliasKey(p.normKey || p.name).key === it.normKey && normalizeShoppingUnit(p.unit).unit === normalizeShoppingUnit(it.unit).unit && storeKeyNorm(p.store) === storeKeyNorm(it.store) && variantKeyNorm(p.variant) === variantKeyNorm(it.variant))
+      || prevList.find(p => resolveAliasKey(p.normKey || p.name).key === it.normKey && normalizeShoppingUnit(p.unit).unit === normalizeShoppingUnit(it.unit).unit && storeKeyNorm(p.store) === storeKeyNorm(it.store));
     if (pv) {
-      if (!skipOv && it.checked === false && prevList.length) out.checked = !!pv.checked;
-      out.stockAdded = !!pv.stockAdded;
-      out.stockAddedQty = pv.stockAddedQty || null;
-      if (pv.stockAddedUnit) out.stockAddedUnit = pv.stockAddedUnit;
+      if (!skipOv && it.checked === false && prevList.length && !!pv.checked && !out.stockAdded) {
+        out.checked = !!pv.checked;
+      }
+      if (pv.stockAdded) {
+        out.stockAdded = !!pv.stockAdded;
+        out.stockAddedQty = pv.stockAddedQty || null;
+        if (pv.stockAddedUnit) out.stockAddedUnit = pv.stockAddedUnit;
+      }
       if (pv.variant && !out.variant) out.variant = pv.variant;
     }
     return out;
@@ -1404,9 +2625,16 @@ function applyGenReview() {
 
   saveShoppingList();
   pendingReview = null;
+  _pendingRelocateAlert = null;
   document.getElementById("gen-review-modal")?.classList.add("hidden");
+  if (harmRes.nAlias || harmRes.nMealEdit) renderAliasStatus();
   if (navigate) switchTab("shopping");
   else renderShoppingList();
+  const extras = [];
+  if (nStorePref) extras.push(`${nStorePref} magasin(s) mémorisé(s)`);
+  if (harmRes.nAlias) extras.push(`${harmRes.nAlias} alias`);
+  if (harmRes.nMealEdit) extras.push(`${harmRes.nMealEdit} recette(s) modifiée(s)`);
+  notify(`🛒 Liste prête (${shoppingList.length} art.)${extras.length ? " • " + extras.join(" • ") : ""}.`);
 }
 
 // ==================== RETRAIT DES INGRÉDIENTS QUAND UN PLAT EST RETIRÉ ====================
@@ -1425,18 +2653,19 @@ function proposeDishRemoval(entries) {
   (entries || []).forEach(entry => {
     if (!entry || !entry.name || entry.isEvent || EXCLUDED_MEAL_NAMES.includes(entry.name.toLowerCase())) return;
     computeEntryContributions(entry).forEach(c => {
-      const it = shoppingList.find(x => x.normKey === c.normKey && (x.sources || []).includes(c.source));
-      if (!it) return;
-      const a = affected.find(a2 => a2.item === it);
-      if (a) a.contribs.push(c);
-      else affected.push({ item: it, contribs: [c] });
+      const matches = shoppingList.filter(x => resolveAliasKey(x.normKey || x.name).key === c.normKey && (x.sources || []).includes(c.source));
+      matches.forEach(it => {
+        const a = affected.find(a2 => a2.item === it);
+        if (a) a.contribs.push(c);
+        else affected.push({ item: it, contribs: [c] });
+      });
     });
   });
   if (!affected.length) return;
   pendingDishRemoval = affected;
   const names = [...new Set(affected.flatMap(a => a.contribs.map(c => c.source.replace(/ \([^)]*\)$/, ""))))];
   document.getElementById("dish-remove-text").innerHTML = `Des ingrédients de <b>${escH(names.join(", "))}</b> sont dans la liste de courses. Les retirer aussi ?`;
-  document.getElementById("dish-remove-items").innerHTML = affected.map(a => `<div>• ${escH(a.item.name)} — ${fmtReviewQty(a.item.qty, a.item.unit)}</div>`).join("");
+  document.getElementById("dish-remove-items").innerHTML = affected.map(a => `<div>• ${escH(a.item.name)} — ${fmtReviewQty(a.item.qty, a.item.unit)} <span class="text-stone-400">(${escH(a.item.store)})</span></div>`).join("");
   document.getElementById("dish-remove-modal")?.classList.remove("hidden");
 }
 
@@ -1473,10 +2702,9 @@ function togglePasteBox() {
 function importPastedShoppingList(replace) {
   const raw = (document.getElementById("rk-paste-textarea")?.value || "").trim();
   if (!raw) return;
-  const agg = {};
-  if (!replace) {
-    shoppingList.forEach(it => mergeOrAddShoppingItem(agg, it.name, it.qty, it.unit, (it.sources || [])[0] || "", { store: it.store, aisle: it.aisle }));
-  }
+  const nextList = replace ? [] : shoppingList.map(it => ({ ...it, sources: Array.isArray(it.sources) ? [...it.sources] : [] }));
+  let added = 0;
+
   raw.split("\n").map(l => l.replace(/^[-*•\d.)\s]+/, "").trim()).filter(Boolean).forEach(line => {
     if (line.includes("|")) {
       const parts = line.split("|").map(p => p.trim());
@@ -1491,25 +2719,60 @@ function importPastedShoppingList(replace) {
       const qMatch = (parts[3] || "1 pièce(s)").match(/^([\d.,]+)\s*(.*)$/);
       const qty = qMatch ? parseFloat(qMatch[1].replace(",", ".")) : 1;
       const unit = (qMatch && qMatch[2]) ? qMatch[2].trim() : "pièce(s)";
-      productPrefs[normalizeIngredientKey(name)] = { store, aisle };
-      mergeOrAddShoppingItem(agg, name, qty, unit, "Tri Gemini", { store, aisle });
+      const conv = normalizeShoppingUnit(unit);
+      const resolved = resolveAliasKey(name);
+      rememberProductPref(name, store, aisle, { deferSave: true, manual: true });
+      const newIt = {
+        id: Date.now() + Math.random(),
+        normKey: resolved.key,
+        name: (resolved.nom || name).charAt(0).toUpperCase() + (resolved.nom || name).slice(1),
+        qty: (qty || 1) * conv.mult,
+        unit: conv.unit,
+        store,
+        aisle,
+        checked: false,
+        sources: ["Tri Gemini"]
+      };
+      nextList.push(finalizeQuantities([newIt])[0]);
+      added++;
       return;
     }
     const parsed = parseIngredientLine(line);
-    if (parsed) mergeOrAddShoppingItem(agg, parsed.name, parsed.qty, parsed.unit, "Import liste");
+    if (parsed) {
+      const conv = normalizeShoppingUnit(parsed.unit);
+      const resolved = resolveAliasKey(parsed.name);
+      const pref = guessStoreAndAisle(resolved.nom || parsed.name);
+      const newIt = {
+        id: Date.now() + Math.random(),
+        normKey: resolved.key,
+        name: (resolved.nom || parsed.name).charAt(0).toUpperCase() + (resolved.nom || parsed.name).slice(1),
+        qty: (parsed.qty || 1) * conv.mult,
+        unit: conv.unit,
+        store: pref.store,
+        aisle: pref.aisle,
+        checked: false,
+        sources: ["Import liste"]
+      };
+      nextList.push(finalizeQuantities([newIt])[0]);
+      added++;
+    }
   });
   saveProductPrefs();
-  shoppingList = finalizeQuantities(Object.values(agg));
-  saveShoppingList();
+  shoppingList = nextList;
   document.getElementById("rk-paste-textarea").value = "";
   togglePasteBox();
+  const info = reconcileAfterBulkStoreChange("Import collé");
   renderShoppingList();
+  notify(info && info.issues > 0
+    ? `📋 ${added} ligne(s) ajoutée(s) — ${info.issues} doublon(s)/point(s) à confirmer dans Harmoniser.`
+    : `📋 ${added} ligne(s) importée(s).`);
 }
 
 function knownVariantsFor(normKey) {
+  const eff = resolveAliasKey(normKey).key;
   const set = [];
-  stock.forEach(s => { if (s.normKey === normKey && s.packSize && !set.includes(stockVariantLabel(s))) set.push(stockVariantLabel(s)); });
-  shoppingList.forEach(it => { if (it.normKey === normKey && it.variant && !set.includes(it.variant)) set.push(it.variant); });
+  stock.forEach(s => { if (resolveAliasKey(s.normKey || s.name).key === eff && s.packSize && !set.includes(stockVariantLabel(s))) set.push(stockVariantLabel(s)); });
+  shoppingList.forEach(it => { if (resolveAliasKey(it.normKey || it.name).key === eff && it.variant && !set.includes(it.variant)) set.push(it.variant); });
   return set;
 }
 
@@ -1520,18 +2783,23 @@ function addQuickShoppingItem() {
   const unit = document.getElementById("quick-item-unit")?.value || "pièce(s)";
   const store = document.getElementById("quick-item-store")?.value || stores[0];
   const aisle = document.getElementById("quick-item-aisle")?.value || (aislesConfig[store] || ["Autres"])[0];
-  const item = {
+  const resolved = resolveAliasKey(name);
+  const conv = normalizeShoppingUnit(unit);
+  const fin = finalizeQuantities([{
     id: Date.now() + Math.random(),
-    normKey: normalizeIngredientKey(name),
-    name, qty, unit, store, aisle, checked: false, sources: ["Ajout manuel"]
-  };
-  const variants = knownVariantsFor(item.normKey);
+    normKey: resolved.key,
+    name: (resolved.nom || name).charAt(0).toUpperCase() + (resolved.nom || name).slice(1),
+    qty: qty * conv.mult,
+    unit: conv.unit,
+    store, aisle, checked: false, sources: ["Ajout manuel"]
+  }])[0];
+  const variants = knownVariantsFor(fin.normKey);
   if (variants.length) {
-    pendingQuickItem = item;
-    document.getElementById("variant-modal-product").textContent = `${name} — ${qty} ${unit}`;
+    pendingQuickItem = fin;
+    document.getElementById("variant-modal-product").textContent = `${fin.name} — ${fin.qty} ${fin.unit}`;
     document.getElementById("variant-modal-options").innerHTML =
       variants.map(v => {
-        const st = stock.filter(s => s.normKey === item.normKey && (s.variant === v || (s.packSize && stockVariantLabel(s) === v)));
+        const st = stock.filter(s => resolveAliasKey(s.normKey || s.name).key === fin.normKey && (s.variant === v || (s.packSize && stockVariantLabel(s) === v)));
         const stTxt = st.length ? ` — en stock : ${st.map(s => fmtStockQty(s)).join(" + ")}` : "";
         return `<button onclick="confirmQuickShoppingVariant('${escA(v)}')" class="w-full text-left px-3 py-2 rounded-xl border border-orange-200 bg-orange-50/60 hover:bg-orange-100 text-xs font-bold text-stone-800">📦 ${escH(v)}<span class="text-[10px] font-normal text-stone-500">${escH(stTxt)}</span></button>`;
       }).join("") +
@@ -1540,7 +2808,7 @@ function addQuickShoppingItem() {
     document.getElementById("variant-modal")?.classList.remove("hidden");
     return;
   }
-  pushQuickShoppingItem(item);
+  pushQuickShoppingItem(fin);
 }
 
 function promptCustomVariant() {
@@ -1562,9 +2830,29 @@ function closeVariantModal() {
 }
 
 function pushQuickShoppingItem(item) {
-  rememberProductPref(item.name, item.store, item.aisle);
-  shoppingList.push(item);
   document.getElementById("quick-item-name").value = "";
+  const prevPref = productPrefs[normalizeIngredientKey(item.name)];
+  shoppingList.push(item);
+
+  const focusKeys = [item.normKey, resolveAliasKey(item.name).key];
+  const stCheck = buildListHarmStateFromShoppingList(focusKeys, { respectAck: false });
+  const model = computeEffectiveReviewModel(stCheck);
+  if (totalHarmIssuesCount(model) > 0) {
+    openHarmonizeConfirmForAction(
+      {
+        mode: "add",
+        itemId: item.id,
+        label: `Ajout manuel : « ${item.name} » (${fmtReviewQty(item.qty, item.unit)}) chez ${item.store}`,
+        prevPrefKey: normalizeIngredientKey(item.name),
+        prevPrefVal: prevPref ? { ...prevPref } : null,
+        saveStorePref: { name: item.name, store: item.store, aisle: item.aisle }
+      },
+      focusKeys
+    );
+    return;
+  }
+
+  rememberProductPref(item.name, item.store, item.aisle);
   saveShoppingList();
   renderShoppingList();
   notify(item.variant ? `🛒 « ${item.name} » ajouté (${item.variant}).` : `🛒 « ${item.name} » ajouté.`);
@@ -1644,26 +2932,92 @@ function toggleCheckItem(id) {
   renderStockAll();
 }
 
-function switchItemStore(id) {
+function moveItemWithConfirmation(id, targetStore, targetAisle = null) {
   const it = shoppingList.find(x => String(x.id) === String(id));
-  if (!it) return;
-  it.store = stores[(stores.indexOf(it.store) + 1) % stores.length];
-  const storeAisles = aislesConfig[it.store] || [];
-  if (!storeAisles.includes(it.aisle)) it.aisle = storeAisles[0] || "Autres";
+  if (!it || !stores.includes(targetStore)) return;
+  const prevStore = it.store;
+  const prevAisle = it.aisle;
+  const prevHarmAck = Array.isArray(it.harmAck) ? [...it.harmAck] : null;
+  const newAisle = targetAisle && (aislesConfig[targetStore] || []).includes(targetAisle)
+    ? targetAisle
+    : bestAisleForStore(it.name, targetStore, it.aisle);
+
+  if (prevStore === targetStore && prevAisle === newAisle) return;
+
+  const prefKey = normalizeIngredientKey(it.name);
+  const prevPrefVal = productPrefs[prefKey] ? { ...productPrefs[prefKey] } : null;
+  const clearedSiblings = [];
+  const effKey = resolveAliasKey(it.normKey || it.name).key;
+
+  it.store = targetStore;
+  it.aisle = newAisle;
+  delete it.harmAck;
+
+  if (prevStore !== targetStore) {
+    shoppingList.forEach(other => {
+      if (other === it) return;
+      if (Array.isArray(other.harmAck) && other.harmAck.length && (
+        resolveAliasKey(other.normKey || other.name).key === effKey ||
+        harmMatchKind(harmTokens(other.name), harmTokens(it.name), other.name, it.name)
+      )) {
+        clearedSiblings.push({ id: other.id, harmAck: [...other.harmAck] });
+        delete other.harmAck;
+      }
+    });
+  }
+
+  if (prevStore === targetStore) {
+    rememberProductPref(it.name, it.store, newAisle);
+    saveShoppingList();
+    renderShoppingList();
+    notify(`💾 « ${it.name} » mémorisé → ${it.store} / ${newAisle}.`);
+    return;
+  }
+
+  const focusKeys = [effKey, normalizeIngredientKey(it.name)];
+  const stCheck = buildListHarmStateFromShoppingList(focusKeys, { respectAck: false });
+  const model = computeEffectiveReviewModel(stCheck);
+
+  if (totalHarmIssuesCount(model) > 0) {
+    openHarmonizeConfirmForAction(
+      {
+        mode: "move",
+        itemId: it.id,
+        prevStore,
+        prevAisle,
+        prevHarmAck,
+        clearedSiblings,
+        prevPrefKey: prefKey,
+        prevPrefVal,
+        saveStorePref: { name: it.name, store: targetStore, aisle: newAisle },
+        label: `Déplacement : « ${it.name} » (${prevStore} → ${targetStore})`
+      },
+      focusKeys
+    );
+    return;
+  }
+
   rememberProductPref(it.name, it.store, it.aisle);
   saveShoppingList();
   renderShoppingList();
-  notify(`💾 « ${it.name} » mémorisé → ${it.store} (${it.aisle}).`);
+  notify(`💾 « ${it.name} » déplacé & mémorisé → ${it.store} (${it.aisle}).`);
+}
+
+function switchItemStore(id) {
+  const it = shoppingList.find(x => String(x.id) === String(id));
+  if (!it || stores.length < 2) return;
+  const nextStore = stores[(stores.indexOf(it.store) + 1) % stores.length];
+  moveItemWithConfirmation(id, nextStore, null);
+}
+
+function changeItemStore(id, newStore) {
+  moveItemWithConfirmation(id, newStore, null);
 }
 
 function changeItemAisle(id, newAisle) {
   const it = shoppingList.find(x => String(x.id) === String(id));
   if (!it) return;
-  it.aisle = newAisle;
-  rememberProductPref(it.name, it.store, newAisle);
-  saveShoppingList();
-  renderShoppingList();
-  notify(`💾 « ${it.name} » mémorisé → ${it.store} / ${newAisle}.`);
+  moveItemWithConfirmation(id, it.store, newAisle);
 }
 
 function updateShoppingItemQty(id, val) {
@@ -1672,13 +3026,14 @@ function updateShoppingItemQty(id, val) {
   if (!it || isNaN(parsed) || parsed <= 0) return;
   it.qty = Math.round(parsed * 100) / 100;
   it.manualEdited = true;
-  manualQtyOverrides[`${it.normKey}__${it.unit}`] = it.qty;
+  manualQtyOverrides[manualOverrideKey(it.normKey, it.unit, it.store)] = it.qty;
   saveManualOverrides(); saveShoppingList(); renderShoppingList();
 }
 
 function resetManualQtyOverride(id) {
   const it = shoppingList.find(x => String(x.id) === String(id));
   if (!it) return;
+  delete manualQtyOverrides[manualOverrideKey(it.normKey, it.unit, it.store)];
   delete manualQtyOverrides[`${it.normKey}__${it.unit}`];
   it.manualEdited = false;
   saveManualOverrides(); saveShoppingList(); renderShoppingList();
@@ -1823,7 +3178,7 @@ function renderShoppingList() {
                   <select onchange="changeItemAisle('${it.id}', this.value)" title="Rayons ${escH(store)} dans votre ordre" class="text-[10px] bg-stone-50 border border-stone-200 rounded px-1 py-0.5 max-w-[130px]">
                     ${aisleOpts}
                   </select>
-                  <button onclick="switchItemStore('${it.id}')" title="Changer d'enseigne" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-stone-100 hover:bg-orange-100 text-stone-600">⇄</button>
+                  ${stores.length >= 3 ? `<select onchange="changeItemStore('${it.id}', this.value)" title="Changer d'enseigne" class="text-[10px] font-bold bg-stone-100 border border-stone-200 rounded px-1 py-0.5 max-w-[95px]">${stores.map(s => `<option value="${escH(s)}" ${s === store ? "selected" : ""}>${escH(s)}</option>`).join("")}</select>` : `<button onclick="switchItemStore('${it.id}')" title="Changer d'enseigne" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-stone-100 hover:bg-orange-100 text-stone-600">⇄</button>`}
                   <button onclick="deleteShoppingItem('${it.id}')" class="text-stone-300 hover:text-red-500 px-1 text-xs">✕</button>
                 </div>
               </div>
@@ -1849,6 +3204,8 @@ function renderShoppingList() {
   renderListTotals();
   renderStockMini();
   if (typeof renderAliasStatus === "function") renderAliasStatus();
+  if (typeof updateHarmonizeListBadge === "function") updateHarmonizeListBadge();
+  if (typeof renderRelocateAlertBanner === "function") renderRelocateAlertBanner();
   updateBadges();
 }
 
@@ -1987,33 +3344,48 @@ function toggleRecurringAuto(gid, itemId) {
   saveRecurring(); renderRecurringAndHistory();
 }
 
+function makeRecurringShoppingLine(grp, r) {
+  const conv = normalizeShoppingUnit(r.unit);
+  const resolved = resolveAliasKey(r.name);
+  const targetStore = stores.includes(r.store) ? r.store : stores[0];
+  return finalizeQuantities([{
+    id: Date.now() + Math.random(),
+    normKey: resolved.key,
+    name: (resolved.nom || r.name).charAt(0).toUpperCase() + (resolved.nom || r.name).slice(1),
+    qty: (parseFloat(r.qty) || 1) * conv.mult,
+    unit: conv.unit,
+    store: targetStore,
+    aisle: bestAisleForStore(r.name, targetStore, r.aisle),
+    checked: false,
+    sources: [`Récurrent (${grp.name})`]
+  }])[0];
+}
+
 function injectSingleRecurring(gid, itemId) {
   const grp = recurringGroups.find(g => g.id === gid);
   const r = grp?.items.find(x => String(x.id) === String(itemId));
   if (!r) return;
-  const agg = {};
-  shoppingList.forEach(it => mergeOrAddShoppingItem(agg, it.name, it.qty, it.unit, (it.sources || [])[0] || "", { store: it.store, aisle: it.aisle }));
-  mergeOrAddShoppingItem(agg, r.name, r.qty, r.unit, `Récurrent (${grp.name})`, { store: r.store, aisle: r.aisle });
-  shoppingList = finalizeQuantities(Object.values(agg));
-  saveShoppingList(); switchTab("shopping");
+  shoppingList.push(makeRecurringShoppingLine(grp, r));
+  const info = reconcileAfterBulkStoreChange(`Récurrent « ${r.name} »`);
+  switchTab("shopping");
+  if (info && info.issues > 0) notify(`🔁 « ${r.name} » ajouté — ${info.issues} doublon(s)/point(s) à confirmer.`);
 }
 
 function injectRecurringGroup(gid) {
   const grp = recurringGroups.find(g => g.id === gid);
   if (!grp || !grp.items.length) return;
-  const agg = {};
-  shoppingList.forEach(it => mergeOrAddShoppingItem(agg, it.name, it.qty, it.unit, (it.sources || [])[0] || "", { store: it.store, aisle: it.aisle }));
-  grp.items.forEach(r => mergeOrAddShoppingItem(agg, r.name, r.qty, r.unit, `Récurrent (${grp.name})`, { store: r.store, aisle: r.aisle }));
-  shoppingList = finalizeQuantities(Object.values(agg));
-  saveShoppingList(); switchTab("shopping");
+  grp.items.forEach(r => shoppingList.push(makeRecurringShoppingLine(grp, r)));
+  const info = reconcileAfterBulkStoreChange(`Récurrents « ${grp.name} »`);
+  switchTab("shopping");
+  if (info && info.issues > 0) notify(`🔁 ${grp.items.length} article(s) ajouté(s) — ${info.issues} point(s) à confirmer.`);
 }
 
 function injectAllRecurring() {
-  const agg = {};
-  shoppingList.forEach(it => mergeOrAddShoppingItem(agg, it.name, it.qty, it.unit, (it.sources || [])[0] || "", { store: it.store, aisle: it.aisle }));
-  recurringGroups.forEach(grp => (grp.items || []).forEach(r => mergeOrAddShoppingItem(agg, r.name, r.qty, r.unit, `Récurrent (${grp.name})`, { store: r.store, aisle: r.aisle })));
-  shoppingList = finalizeQuantities(Object.values(agg));
-  saveShoppingList(); switchTab("shopping");
+  let n = 0;
+  recurringGroups.forEach(grp => (grp.items || []).forEach(r => { shoppingList.push(makeRecurringShoppingLine(grp, r)); n++; }));
+  const info = reconcileAfterBulkStoreChange("Récurrents");
+  switchTab("shopping");
+  if (info && info.issues > 0) notify(`🔁 ${n} article(s) ajouté(s) — ${info.issues} point(s) à confirmer.`);
 }
 
 function deleteRecurring(gid, itemId) {
@@ -2146,12 +3518,29 @@ function addStore() {
 }
 
 function removeStore(name) {
-  if (stores.length <= 1 || !confirm(`Supprimer l'enseigne « ${name} » ?`)) return;
+  if (stores.length <= 1 || !confirm(`Supprimer l'enseigne « ${name} » ? Ses articles seront transférés (sans fusion silencieuse).`)) return;
   const fallback = stores.find(s => s !== name);
-  shoppingList.forEach(it => { if (it.store === name) it.store = fallback; });
   stores = stores.filter(s => s !== name);
   delete aislesConfig[name];
-  saveShoppingList(); saveStores(); saveAislesConfig();
+  let moved = 0;
+  shoppingList.forEach(it => {
+    if (it.store === name) {
+      it.store = fallback;
+      it.aisle = bestAisleForStore(it.name, fallback, it.aisle);
+      delete it.harmAck;
+      moved++;
+    }
+  });
+  Object.keys(productPrefs).forEach(k => {
+    if (productPrefs[k]?.store === name) {
+      productPrefs[k].store = fallback;
+      productPrefs[k].aisle = bestAisleForStore(k, fallback, productPrefs[k].aisle);
+    }
+  });
+  saveProductPrefs();
+  if (moved) reconcileAfterBulkStoreChange(`Suppression de ${name}`);
+  else saveShoppingList();
+  saveStores(); saveAislesConfig();
   populateStoreSelects(); renderAislesSettings(); renderShoppingList(); renderRecurringAndHistory();
 }
 
@@ -2329,11 +3718,11 @@ function resetAllProductPrefs() {
 }
 
 
-// ==================== HARMONISATION DES NOMS (regroupements pour les courses, repris de V8 & corrigé) ====================
-// Les plats gardent leurs noms d'origine : on enregistre des regroupements (alias)
-// utilisés uniquement à la génération / fusion des listes de courses et au rapprochement stock.
+// ==================== HARMONISATION DES NOMS, ANOMALIES & DOUBLONS (LISTE DE COURSES + BIBLIOTHÈQUE) ====================
 let _harmGroups = [];
 let _harmGarbage = [];
+let _harmonizeScope = "list";
+let _harmListState = null;
 
 function harmNorm(s) {
   return String(s || "")
@@ -2348,7 +3737,6 @@ function harmNorm(s) {
     .trim();
 }
 
-// Mots vides + unités / quantités / préparations : ignorés dans la comparaison
 const HARM_STOP = {
   de: 1, du: 1, des: 1, la: 1, le: 1, les: 1, d: 1, a: 1, en: 1, et: 1, aux: 1, au: 1, l: 1, ou: 1, avec: 1, sans: 1, plus: 1, pour: 1, par: 1, soit: 1, selon: 1, saison: 1, type: 1, env: 1, environ: 1, mg: 1,
   tasse: 1, tasses: 1, cup: 1, cups: 1, cafe: 1, soupe: 1, cuillere: 1, cuilleres: 1, cs: 1, cc: 1, cl: 1, ml: 1, kg: 1, g: 1,
@@ -2365,30 +3753,79 @@ function harmIsStop(t) {
 }
 
 function harmTokens(s) {
-  return harmNorm(s).split(" ").filter(t => t.length > 1 && !/[0-9]/.test(t) && !harmIsStop(t));
+  return harmNorm(s)
+    .replace(/\bpdt\b/g, "pomme terre")
+    .split(" ")
+    .filter(t => t.length > 1 && !/[0-9]/.test(t) && !harmIsStop(t));
 }
 
 function harmStem(t) {
   return t.replace(/e?s$/, "").replace(/e$/, "");
 }
 
-// Produits DIFFÉRENTS à ne jamais regrouper : oignons vs oignons rouges, tomates vs tomates cerises,
-// steak haché vrac vs individuel, crème épaisse vs légère, riz basmati vs arborio, pâte brisée vs feuilletée, etc.
 const HARM_QUALS = {
   rouge: 1, rouges: 1, vert: 1, verte: 1, verts: 1, vertes: 1, jaune: 1, jaunes: 1, noir: 1, noire: 1, noirs: 1, noires: 1,
-  blanc: 1, blanche: 1, blanches: 1, bleu: 1, bleus: 1, fume: 1, fumes: 1, frais: 1, fraiche: 1, fraiches: 1,
-  cerise: 1, cerises: 1, individuel: 1, individuels: 1, vrac: 1, entier: 1, entiere: 1, entieres: 1, demi: 1,
-  nouvelles: 1, nouvelle: 1, primeur: 1, bio: 1, mini: 1, epais: 1, epaisse: 1, epaisses: 1,
+  blanc: 1, blanche: 1, blanches: 1, bleu: 1, bleus: 1, fume: 1, fumes: 1, fumee: 1, frais: 1, fraiche: 1, fraiches: 1,
+  cerise: 1, cerises: 1, individuel: 1, individuels: 1, vrac: 1, entier: 1, entiere: 1, entieres: 1, demi: 1, ecreme: 1,
+  nouvelles: 1, nouvelle: 1, primeur: 1, bio: 1, mini: 1, epais: 1, epaisse: 1, epaisses: 1, fluide: 1,
   leger: 1, legere: 1, legers: 1, legeres: 1, complet: 1, complete: 1, geant: 1, epluche: 1, coupe: 1, cuit: 1, cuits: 1,
   sale: 1, sucre: 1, sucrees: 1, coco: 1, soja: 1, amande: 1, amandes: 1, avoine: 1, tournesol: 1, colza: 1,
-  terre: 1, douce: 1, douces: 1, fumee: 1, seche: 1, seches: 1, sechee: 1, sechees: 1, moelleux: 1, poudre: 1,
+  terre: 1, douce: 1, douces: 1, doux: 1, seche: 1, seches: 1, sechee: 1, sechees: 1, moelleux: 1, poudre: 1,
   semoule: 1, glace: 1, vanille: 1, vanilles: 1, grain: 1, grains: 1, raclette: 1, chevre: 1, printemps: 1,
   cebette: 1, cebettes: 1, saucier: 1, sauciers: 1, muscade: 1, epices: 1, epice: 1, hamburger: 1, campagne: 1, porc: 1, bouillon: 1,
-  corail: 1, ancienne: 1, dijon: 1, forte: 1, basmati: 1, arborio: 1, risotto: 1, sauvage: 1, brisee: 1, feuilletee: 1, sablee: 1,
-  liquide: 1, concentre: 1, concentree: 1, coulis: 1, puree: 1
+  corail: 1, ancienne: 1, dijon: 1, forte: 1, basmati: 1, arborio: 1, risotto: 1, sauvage: 1,
+  brisee: 1, feuilletee: 1, sablee: 1, pizza: 1, crepe: 1, crepes: 1, tartiner: 1, pistache: 1,
+  liquide: 1, concentre: 1, concentree: 1, coulis: 1, puree: 1, concasse: 1, concasses: 1, concassee: 1, concassees: 1,
+  fleur: 1, oranger: 1, rose: 1, poivre: 1, allumette: 1, allumettes: 1, surgele: 1, surgeles: 1, surgelee: 1, surgelees: 1,
+  volaille: 1, boeuf: 1, legume: 1, legumes: 1
 };
 
-function harmQualConflict(ta, tb) {
+const KNOWN_TYPO_EQUIV = {
+  steack: "steak", steaks: "steak", steak: "steak",
+  kancki: "knacki", kanckis: "knacki", knaki: "knacki", knakis: "knacki", knackis: "knacki",
+  poiseaux: "poireaux", poireau: "poireaux", poireaux: "poireaux",
+  rdon: "lardons", rdons: "lardons", lardon: "lardons", lardons: "lardons",
+  oigon: "oignons", oigons: "oignons", oignon: "oignons", oignons: "oignons",
+  echalotte: "echalotes", echalottes: "echalotes", echalote: "echalotes", echalotes: "echalotes",
+  tomatte: "tomates", tomattes: "tomates", tomate: "tomates", tomates: "tomates",
+  gruyer: "gruyere", gruyeres: "gruyere", gruyere: "gruyere"
+};
+
+function harmEditDist1SameStart(a, b) {
+  if (!a || !b || a === b || a[0] !== b[0]) return false;
+  const la = a.length, lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+  if (Math.min(la, lb) < 5) return false;
+  if (la === lb && Math.min(la, lb) < 6) return false;
+  let i = 0, j = 0, diffs = 0;
+  while (i < la && j < lb) {
+    if (a[i] === b[j]) { i++; j++; }
+    else {
+      diffs++;
+      if (diffs > 1) return false;
+      if (la > lb) i++;
+      else if (lb > la) j++;
+      else { i++; j++; }
+    }
+  }
+  return diffs + (la - i) + (lb - j) <= 1;
+}
+
+function harmQualConflict(ta, tb, rawA = "", rawB = "") {
+  const nA = harmNorm(rawA), nB = harmNorm(rawB);
+  const rawGuards = [
+    /\bpates?\s*(?:a\s*pizza|feuillete|brise|sable|a\s*tartiner|a\s*crepe)/,
+    /fleur\s*d[' ]?oranger|eau\s*de\s*rose/,
+    /\b(?:en\s*conserve|en\s*boite|concasse|surgel)/,
+    /\bsel\s*(?:et|,)\s*poivre\b/,
+    /\b(?:boeuf|viande|steak|steack|porc|poulet|dinde|veau|agneau)\s+hache/,
+    /\bfromage\s+rape\b/
+  ];
+  for (const re of rawGuards) {
+    if (re.test(nA) !== re.test(nB)) return true;
+  }
+  if ((/\bpate\b/.test(nA) && /\bpates\b/.test(nB)) || (/\bpates\b/.test(nA) && /\bpate\b/.test(nB))) return true;
+
   const isQ = t => !!(HARM_QUALS[t] || HARM_QUALS[t.replace(/s$/, "")]);
   const qa = ta.filter(isQ), qb = tb.filter(isQ);
   if (!qa.length && !qb.length) return false;
@@ -2399,23 +3836,33 @@ function harmQualConflict(ta, tb) {
   return false;
 }
 
-// Renvoie "exact" (mêmes mots-clés exacts), "broad" (même tête de produit, ex. « Poulet » / « Poulet aux herbes ») ou null
-function harmMatchKind(ta, tb) {
+function harmMatchKind(ta, tb, rawA = "", rawB = "") {
   if (!ta.length || !tb.length) return null;
-  if (harmQualConflict(ta, tb)) return null;
+  if (harmQualConflict(ta, tb, rawA, rawB)) return null;
   const A = new Set(ta.map(harmStem)), B = new Set(tb.map(harmStem));
   let inter = 0;
   A.forEach(t => { if (B.has(t)) inter++; });
-  if (!inter) return null;
-  const min = Math.min(A.size, B.size), max = Math.max(A.size, B.size);
-  if (inter === min && inter === max) return "exact";
-  const head = B.has(harmStem(ta[0])) && A.has(harmStem(tb[0]));
-  if (head && inter / min >= 0.6 && max <= 4) return "broad";
+
+  const pctA = (String(rawA || "").match(/\d+%/) || [])[0] || "";
+  const pctB = (String(rawB || "").match(/\d+%/) || [])[0] || "";
+  const pctDiff = (pctA !== pctB);
+
+  if (inter > 0) {
+    const min = Math.min(A.size, B.size), max = Math.max(A.size, B.size);
+    if (inter === min && inter === max) return pctDiff ? "broad" : "exact";
+    const head = B.has(harmStem(ta[0])) && A.has(harmStem(tb[0]));
+    if (head && inter / min >= 0.6 && max <= 4) return "broad";
+  }
+
+  if (ta.length === 1 && tb.length === 1) {
+    const wa = ta[0], wb = tb[0];
+    if ((KNOWN_TYPO_EQUIV[wa] && KNOWN_TYPO_EQUIV[wa] === KNOWN_TYPO_EQUIV[wb]) || harmEditDist1SameStart(wa, wb)) {
+      return "typo";
+    }
+  }
   return null;
 }
 
-// Détection plus fine que V8 : repère les vraies lignes parasites collées depuis Recipe Keeper
-// sans signaler à tort les ingrédients normaux de 9–12 mots.
 function harmLooksGarbage(n) {
   const s = String(n || "").trim();
   if (!s) return false;
@@ -2426,8 +3873,376 @@ function harmLooksGarbage(n) {
   return false;
 }
 
+function detectIngredientProblem(rawName, qty, unit) {
+  const s = String(rawName || "").trim();
+  if (!s) return { kind: "empty", badge: "Nom vide", reason: "Ligne sans nom d'ingrédient.", defaultSuggest: "drop", suggest: null };
+  const low = s.toLowerCase();
+  const qNum = parseFloat(qty);
+
+  if (/^(?:temps de|pr[ée]paration\s*:|cuisson\s*:|source\s*:|plats\s*:|taille de portion|nutrition\b|les calories|graisse totale|glucides totaux|prot[ée]ine\s*:|partag[ée] par mon recipe keeper)|nobr|^\.|https?:\/\//i.test(low)
+      || s.length > 90 || s.split(/\s+/).length > 13
+      || (s.length > 55 && /\b(?:placer|ajouter|mettre|m[ée]langer|faire revenir|[ée]goutter|couper|servir|verser)\b/i.test(low))) {
+    return { kind: "recipe_noise", badge: "Ligne parasite", reason: "Ressemble à une étape de préparation ou métadonnée importée par erreur.", defaultSuggest: "drop", suggest: null };
+  }
+
+  if (/^[0-9\s.,\/\-–]+$/.test(s)) {
+    return { kind: "only_numbers", badge: "Chiffres seuls", reason: "Aucun nom de produit lisible.", defaultSuggest: "drop", suggest: null };
+  }
+
+  const cap = txt => { const t = String(txt || "").trim().replace(/^(?:de\s+|d['’]\s*|du\s+|des\s+)/i, ""); return t ? t.charAt(0).toUpperCase() + t.slice(1) : ""; };
+  const mapU = rawU => {
+    if (!rawU) return "pièce(s)";
+    const l = rawU.toLowerCase();
+    if (/caf[ée]|th[ée]|cac/.test(l)) return "c. à c.";
+    if (/soupe|cas/.test(l)) return "c. à s.";
+    if (/cube/.test(l)) return "cube(s)";
+    if (/gousse/.test(l)) return "gousse(s)";
+    if (/tranche/.test(l)) return "tranche(s)";
+    if (/bo[îi]te/.test(l)) return "boîte(s)";
+    if (/sachet/.test(l)) return "sachet(s)";
+    return normalizeShoppingUnit(rawU).unit;
+  };
+
+  const mFrac = s.match(/^(\d+)\s+(0[.,]\d+)\s*(c\.?\s*[àa]\s*(?:soupe|caf[ée]|th[ée])|cuill[èe]?r?e?s?\s*[àa]\s*(?:soupe|caf[ée]|th[ée])|cubes?|gousses?|tranches?|bo[îi]tes?|sachets?)?\s*(?:de\s+|d['’]\s*)?(.+)$/i);
+  if (mFrac) {
+    const nq = Math.round((parseFloat(mFrac[1]) + parseFloat(mFrac[2].replace(",", "."))) * 100) / 100;
+    return {
+      kind: "broken_fraction",
+      badge: "Fraction cassée",
+      reason: "La quantité semble mal importée depuis Recipe Keeper.",
+      defaultSuggest: "fix",
+      suggest: { qty: nq, unit: mapU(mFrac[3]), name: cap(mFrac[4]) }
+    };
+  }
+
+  const mSlash = s.match(/^(?:\/\s*\d+(?:[.,]\d+)?\s*(?:tasses?|cups?)?\s*)?\/\s*(\d+(?:[.,]\d+)?)\s*(g|kg|ml|cl|l|c\.?\s*[àa]\s*(?:soupe|caf[ée]|th[ée]))\s*(?:de\s+|d['’]\s*)?(.+)$/i);
+  if (mSlash) {
+    return {
+      kind: "leading_slash",
+      badge: "Ligne tronquée (/)",
+      reason: "Début de fraction coupé lors de l'import.",
+      defaultSuggest: "fix",
+      suggest: { qty: parseFloat(mSlash[1].replace(",", ".")), unit: mapU(mSlash[2]), name: cap(mSlash[3]) }
+    };
+  }
+  const mSlashCup = s.match(/^\/\s*4\s*cup\s*[àa]\s*soupe\s*(?:de\s+|d['’]\s*)?(.+)$/i);
+  if (mSlashCup) {
+    return {
+      kind: "leading_slash",
+      badge: "Ligne tronquée (/)",
+      reason: "Probablement ¾ c. à s. coupé lors de l'import.",
+      defaultSuggest: "fix",
+      suggest: { qty: 0.75, unit: "c. à s.", name: cap(mSlashCup[1]) }
+    };
+  }
+
+  const mImp = s.match(/^(?:oz|tasses?|cups?)\s*\/\s*(\d+(?:[.,]\d+)?)\s*(g|kg|ml|cl|l)\s*(?:de\s+|d['’]\s*)?(.+)$/i);
+  if (mImp) {
+    return {
+      kind: "unit_in_name",
+      badge: "Unité dans le nom",
+      reason: "Double unité importée (mesure anglo-saxonne + métrique).",
+      defaultSuggest: "fix",
+      suggest: { qty: parseFloat(mImp[1].replace(",", ".")), unit: mapU(mImp[2]), name: cap(mImp[3]) }
+    };
+  }
+  const mA100 = s.match(/^à\s+\d+\s*(g|kg|ml|cl|l)\s*(?:de\s+|d['’]\s*)?(.+)$/i);
+  if (mA100) {
+    return {
+      kind: "unit_in_name",
+      badge: "Unité dans le nom",
+      reason: "L'unité est restée collée dans le libellé.",
+      defaultSuggest: "fix",
+      suggest: { qty: qNum > 0 ? qNum : 1, unit: mapU(mA100[1]), name: cap(mA100[2]) }
+    };
+  }
+  const mGram = s.match(/^grammes?\s+(?:de\s+|d['’]\s*)?(.+)$/i);
+  if (mGram) {
+    return {
+      kind: "unit_in_name",
+      badge: "Unité dans le nom",
+      reason: "Le mot « Grammes » est resté dans le nom au lieu de l'unité « g ».",
+      defaultSuggest: "fix",
+      suggest: { qty: qNum > 0 ? qNum : 1, unit: "g", name: cap(mGram[1]) }
+    };
+  }
+  const mSpoon = s.match(/^(?:(\d+(?:[.,]\d+)?)\s+)?(?:c\.?\s*[àa]\s*(caf[ée]|th[ée]|soupe)|cuill[èe]?r?e?s?\s*[àa]\s*(caf[ée]|th[ée]|soupe))\s+(?:bomb[ée]e?s?\s+)?(?:de\s+|d['’]\s*)?(.+)$/i);
+  if (mSpoon) {
+    const uRaw = mSpoon[2] || mSpoon[3] || "soupe";
+    const sq = mSpoon[1] ? parseFloat(mSpoon[1].replace(",", ".")) : (qNum > 0 ? qNum : 1);
+    return {
+      kind: "unit_in_name",
+      badge: "Unité dans le nom",
+      reason: "La cuillère est restée écrite dans le nom du produit.",
+      defaultSuggest: "fix",
+      suggest: { qty: sq, unit: mapU(uRaw), name: cap(mSpoon[4]) }
+    };
+  }
+
+  const mTrail = s.match(/^([a-zA-ZÀ-ÿœæŒÆ\s'’\-]{2,40}?)\s+(?:x\s*)?(\d+(?:[.,]\d+)?)\s*(g|kg|cl|ml|l)?$/i);
+  if (mTrail && unit === "pièce(s)" && Math.abs((qNum || 0) - 1) < 0.01 && !/%|m\.g\.|\bans?\b/i.test(s)) {
+    let nm = cap(mTrail[1]);
+    if (/\bpoiseaux?\b/i.test(nm)) nm = nm.replace(/\bpoiseaux?\b/i, "Poireaux");
+    if (/\bknac?kis?\b|\bkanckis?\b/i.test(nm)) nm = nm.replace(/\b(?:knac?kis?|kanckis?)\b/i, "Knackis");
+    return {
+      kind: "trailing_qty",
+      badge: "Quantité dans le nom",
+      reason: "La quantité est restée écrite à la fin du nom.",
+      defaultSuggest: "fix",
+      suggest: { qty: parseFloat(mTrail[2].replace(",", ".")), unit: mTrail[3] ? mapU(mTrail[3]) : "pièce(s)", name: nm }
+    };
+  }
+
+  if (/\brdons?\b/i.test(s)) {
+    return {
+      kind: "typo_word",
+      badge: "Mot tronqué",
+      reason: "« Rdons » correspond probablement à « Lardons ».",
+      defaultSuggest: "fix",
+      suggest: { qty: qNum > 0 ? qNum : 1, unit: unit || "g", name: cap(s.replace(/\brdons?\b/i, "Lardons")) }
+    };
+  }
+  if (/\bpoiseaux?\b/i.test(s)) {
+    return {
+      kind: "typo_word",
+      badge: "Faute de frappe",
+      reason: "« Poiseaux » correspond probablement à « Poireaux ».",
+      defaultSuggest: "fix",
+      suggest: { qty: qNum > 0 ? qNum : 1, unit: unit || "pièce(s)", name: cap(s.replace(/\bpoiseaux?\b/i, "Poireaux")) }
+    };
+  }
+  if (/\bsteacks?\b/i.test(s)) {
+    return {
+      kind: "typo_word",
+      badge: "Orthographe",
+      reason: "« Steack » → « Steak » pour mieux fusionner avec les autres plats.",
+      defaultSuggest: "fix",
+      suggest: { qty: qNum > 0 ? qNum : 1, unit: unit || "pièce(s)", name: cap(s.replace(/\bsteacks?\b/gi, m => m.toLowerCase().endsWith("s") ? "Steaks" : "Steak")) }
+    };
+  }
+  if (/\bkanckis?\b/i.test(s)) {
+    return {
+      kind: "typo_word",
+      badge: "Orthographe",
+      reason: "« Kancki » → « Knacki ».",
+      defaultSuggest: "fix",
+      suggest: { qty: qNum > 0 ? qNum : 1, unit: unit || "pièce(s)", name: cap(s.replace(/\bkanckis?\b/gi, "Knackis")) }
+    };
+  }
+  if (isNaN(qNum) || qNum <= 0) {
+    return { kind: "missing_qty", badge: "Quantité nulle", reason: "La quantité est vide ou à zéro.", defaultSuggest: "fix", suggest: { qty: 1, unit: unit || "pièce(s)", name: s } };
+  }
+
+  return null;
+}
+
+function chooseBestCanonical(members) {
+  const scored = members.slice().sort((a, b) => {
+    const cleanScore = nm => {
+      let sc = 0;
+      if (/[àâéèêëîïôùûüçœ]/i.test(nm)) sc += 3;
+      if (!/^\d/.test(nm.trim())) sc += 2;
+      if (nm[0] === nm[0].toUpperCase()) sc += 1;
+      return sc;
+    };
+    return (b.count - a.count) || (cleanScore(b.name) - cleanScore(a.name)) || a.name.localeCompare(b.name, "fr");
+  });
+  return scored[0].name;
+}
+
+function detectNameGroupsForItems(items) {
+  const byKey = {};
+  const order = [];
+  items.forEach(it => {
+    if (!it || !it.name || harmLooksGarbage(it.name)) return;
+    const nk = it.normKey || resolveAliasKey(it.name).key;
+    if (!byKey[nk]) {
+      byKey[nk] = { normKey: nk, name: it.name, tokens: harmTokens(it.name), items: [], count: 0 };
+      order.push(nk);
+    }
+    byKey[nk].items.push(it);
+    byKey[nk].count += Math.max(1, (it.sources || []).length);
+  });
+
+  const nodes = order.map(k => byKey[k]).filter(n => n.tokens.length > 0);
+  const clusters = [];
+
+  nodes.forEach(node => {
+    let best = null;
+    let bestKind = null;
+    for (const c of clusters) {
+      const k = harmMatchKind(c.seed.tokens, node.tokens, c.seed.name, node.name);
+      if (k === "exact") { best = c; bestKind = "exact"; break; }
+      if (k === "typo" && bestKind !== "typo") { best = c; bestKind = "typo"; }
+      else if (k === "broad" && !best) { best = c; bestKind = "broad"; }
+    }
+    if (best) {
+      best.members.push(node);
+      if (bestKind === "broad") best.kind = "broad";
+      else if (bestKind === "typo" && best.kind === "exact") best.kind = "typo";
+    } else {
+      clusters.push({ seed: node, kind: "exact", members: [node] });
+    }
+  });
+
+  return clusters
+    .filter(c => c.members.length > 1)
+    .map(c => {
+      const reason = c.kind === "exact"
+        ? "Même ingrédient (pluriel, accent ou article différent)"
+        : (c.kind === "typo" ? "Orthographe très proche / faute de frappe possible" : "Même base mais libellé différent (à confirmer)");
+      const canonical = chooseBestCanonical(c.members);
+      const groupId = c.members.map(m => m.normKey).sort().join("||");
+      return { groupId, kind: c.kind, reason, canonical, members: c.members };
+    })
+    .sort((a, b) => {
+      const rank = { exact: 0, typo: 1, broad: 2 };
+      return (rank[a.kind] - rank[b.kind]) || (b.members.length - a.members.length);
+    });
+}
+
+function buildListHarmStateFromShoppingList(focusNormKeys = null, opts = {}) {
+  const rawItems = shoppingList.map((it, idx) => {
+    const conv = normalizeShoppingUnit(it.unit);
+    const effKey = resolveAliasKey(it.normKey || it.name).key;
+    return {
+      ...it,
+      sources: Array.isArray(it.sources) ? [...it.sources] : [],
+      harmAck: Array.isArray(it.harmAck) ? [...it.harmAck] : [],
+      qty: (parseFloat(it.qty) || 0) * conv.mult,
+      unit: conv.unit,
+      stockDeductedQty: parseFloat(it.stockDeductedQty) || 0,
+      stockAddedQty: parseFloat(it.stockAddedQty) || 0,
+      _rawIdx: idx,
+      _itemKey: buildLineUniqueKey(effKey, conv.unit, it.store, it.variant, it.checked),
+      normKey: effKey
+    };
+  });
+  return {
+    rawItems,
+    lineFixChoices: {},
+    storeMergeChoices: {},
+    nameMergeChoices: {},
+    exactDupChoices: {},
+    variantChoices: {},
+    multiChoices: {},
+    aisleChoices: {},
+    roundChoices: {},
+    packChoices: {},
+    buyOverrides: {},
+    stockOverrides: {},
+    dirtyPrefs: { storePrefs: {}, weights: {}, roundModes: {}, packs: {} },
+    skipPacks: true,
+    respectAck: opts.respectAck !== undefined ? !!opts.respectAck : true,
+    focusNormKeys: Array.isArray(focusNormKeys) ? focusNormKeys : null,
+    revertSnapshot: opts.revertSnapshot || null,
+    items: [],
+    _lastModel: null
+  };
+}
+
+function countShoppingListIssues(respectAck = true) {
+  try {
+    if (!Array.isArray(shoppingList) || !shoppingList.length) return 0;
+    const st = buildListHarmStateFromShoppingList(null, { respectAck });
+    const model = computeEffectiveReviewModel(st);
+    return totalHarmIssuesCount(model);
+  } catch (e) {
+    return 0;
+  }
+}
+
+function updateHarmonizeListBadge() {
+  const badge = document.getElementById("harmonize-list-badge");
+  const tabCnt = document.getElementById("harm-tab-list-count");
+  const n = countShoppingListIssues(true);
+  if (tabCnt) tabCnt.textContent = n;
+  if (!badge) return;
+  if (n > 0) {
+    badge.textContent = n;
+    badge.classList.remove("hidden");
+  } else {
+    badge.classList.add("hidden");
+  }
+}
+
+function renderRelocateAlertBanner() {
+  const el = document.getElementById("relocate-alert-banner");
+  if (!el) return;
+  const n = countShoppingListIssues(true);
+  if (!_pendingRelocateAlert || n <= 0) {
+    if (n <= 0) _pendingRelocateAlert = null;
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  el.classList.remove("hidden");
+  el.innerHTML = `
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="text-base">🧬</span>
+      <span class="font-bold">Après <strong>${escH(_pendingRelocateAlert.reason)}</strong> : <strong>${n}</strong> doublon(s) / conflit(s) entre magasins ou unités à confirmer.</span>
+    </div>
+    <div class="flex items-center gap-1.5 shrink-0">
+      <button type="button" onclick="openHarmonizeModal('list')" class="px-3 py-1.5 rounded-xl bg-purple-600 text-white text-xs font-extrabold hover:bg-purple-700">Vérifier &amp; confirmer</button>
+      <button type="button" onclick="dismissRelocateAlert()" class="w-7 h-7 rounded-lg bg-white border border-purple-200 text-purple-700 font-bold hover:bg-purple-100" title="Fermer">✕</button>
+    </div>`;
+}
+
+function dismissRelocateAlert() {
+  _pendingRelocateAlert = null;
+  renderRelocateAlertBanner();
+}
+
+function reconcileAfterBulkStoreChange(reasonLabel = "Mise à jour") {
+  saveShoppingList();
+  const issues = countShoppingListIssues(true);
+  if (issues > 0) _pendingRelocateAlert = { reason: reasonLabel, count: issues };
+  else _pendingRelocateAlert = null;
+  updateHarmonizeListBadge();
+  renderRelocateAlertBanner();
+  return { issues, merged: 0 };
+}
+
+function openHarmonizeConfirmForAction(revertSnapshot, focusNormKeys) {
+  _harmonizeScope = "list";
+  _harmListState = buildListHarmStateFromShoppingList(focusNormKeys, { respectAck: false, revertSnapshot });
+  renderAliasStatus();
+  document.getElementById("harmonize-modal")?.classList.remove("hidden");
+  syncHarmonizeChrome();
+  renderHarmonizeListMode(false);
+}
+
 function closeHarmonizeModal() {
   document.getElementById("harmonize-modal")?.classList.add("hidden");
+}
+
+function cancelHarmonizeModal() {
+  if (_harmonizeScope === "list" && _harmListState && _harmListState.revertSnapshot) {
+    const rs = _harmListState.revertSnapshot;
+    if (rs.mode === "move") {
+      const it = shoppingList.find(x => String(x.id) === String(rs.itemId));
+      if (it) {
+        it.store = rs.prevStore;
+        it.aisle = rs.prevAisle;
+        if (rs.prevHarmAck) it.harmAck = rs.prevHarmAck;
+        else delete it.harmAck;
+      }
+      (rs.clearedSiblings || []).forEach(cs => {
+        const sib = shoppingList.find(x => String(x.id) === String(cs.id));
+        if (sib) sib.harmAck = cs.harmAck;
+      });
+      notify("↩ Déplacement annulé.");
+    } else if (rs.mode === "add") {
+      shoppingList = shoppingList.filter(x => String(x.id) !== String(rs.itemId));
+      notify("↩ Ajout annulé.");
+    }
+    _harmListState = null;
+    closeHarmonizeModal();
+    renderShoppingList();
+    return;
+  }
+  _harmListState = null;
+  closeHarmonizeModal();
 }
 
 function toggleHarmonizePasteBox() {
@@ -2441,7 +4256,130 @@ function toggleHarmonizeAll(on) {
   });
 }
 
-function openHarmonizeModal() {
+function toggleHarmShowAcked(on) {
+  if (!_harmListState) return;
+  _harmListState.respectAck = !on;
+  renderHarmonizeListMode(false);
+}
+
+function syncHarmonizeChrome() {
+  const tList = document.getElementById("harm-tab-list");
+  const tLib = document.getElementById("harm-tab-library");
+  const libActs = document.getElementById("harm-lib-actions");
+  const remWrap = document.getElementById("harm-remember-wrap");
+  const applyBtn = document.getElementById("harm-apply-btn");
+  const cancelBtn = document.getElementById("harm-cancel-btn");
+  const sub = document.getElementById("harm-modal-subtitle");
+  const renLbl = document.getElementById("harm-rename-label");
+  const isList = _harmonizeScope === "list";
+  const rs = isList ? _harmListState?.revertSnapshot : null;
+
+  if (tList) {
+    tList.className = `flex-1 py-1.5 rounded-xl text-xs font-extrabold border ${isList ? "border-purple-300 bg-purple-600 text-white" : "border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100"}`;
+    tList.disabled = !!rs;
+  }
+  if (tLib) {
+    tLib.className = `flex-1 py-1.5 rounded-xl text-xs font-extrabold border ${!isList ? "border-purple-300 bg-purple-600 text-white" : "border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100"}`;
+    tLib.classList.toggle("hidden", !!rs);
+  }
+  if (libActs) libActs.classList.toggle("hidden", isList);
+  if (remWrap) remWrap.classList.toggle("hidden", !isList);
+  if (applyBtn) {
+    applyBtn.textContent = rs
+      ? (rs.mode === "add" ? "✓ Confirmer l'ajout" : "✓ Confirmer le déplacement")
+      : (isList ? "✓ Appliquer à la liste" : "✓ Appliquer");
+  }
+  if (cancelBtn) {
+    cancelBtn.textContent = rs
+      ? (rs.mode === "add" ? "↩ Annuler l'ajout" : "↩ Annuler le déplacement")
+      : "Annuler";
+  }
+  if (sub) {
+    sub.textContent = rs
+      ? rs.label
+      : (isList
+        ? "Analyse les ingrédients de votre liste actuelle (multi-magasins, doublons, noms proches, unités mixtes, anomalies)."
+        : "Analyse avancée de toute la bibliothèque de recettes pour créer des alias durables.");
+  }
+  if (renLbl) {
+    renLbl.textContent = isList
+      ? "Appliquer aussi les renommages / corrections dans les recettes (sinon liste de courses uniquement)"
+      : "Renommer aussi dans les plats (sinon courses uniquement)";
+  }
+}
+
+function switchHarmonizeScope(scope) {
+  _harmonizeScope = scope === "library" ? "library" : "list";
+  if (_harmonizeScope === "list") {
+    _harmListState = buildListHarmStateFromShoppingList(null, { respectAck: true });
+    syncHarmonizeChrome();
+    renderHarmonizeListMode(false);
+  } else {
+    _harmListState = null;
+    syncHarmonizeChrome();
+    scanLibraryForHarmonize();
+    renderHarmonizeModal();
+  }
+}
+
+function openHarmonizeModal(scope = "list") {
+  renderAliasStatus();
+  document.getElementById("harmonize-modal")?.classList.remove("hidden");
+  switchHarmonizeScope(scope === "library" ? "library" : "list");
+}
+
+function renderHarmonizeListMode(preserveScroll = false) {
+  const el = document.getElementById("harmonize-list");
+  if (!el) return;
+  const prevScroll = preserveScroll ? el.scrollTop : 0;
+
+  if (!shoppingList.length) {
+    el.innerHTML = `<div class="bg-white border border-purple-200 rounded-2xl p-5 text-center space-y-2.5">
+      <div class="text-2xl">🛒</div>
+      <div class="text-sm font-extrabold text-stone-800">Votre liste de courses est vide</div>
+      <p class="text-xs text-stone-500">Générez d'abord <b>S1</b>, <b>S2</b> ou <b>S1+S2</b> : l'appli vous guide en 3 étapes (<b>Magasins → Harmoniser → Valider</b>).</p>
+      <button type="button" onclick="switchHarmonizeScope('library')" class="px-3.5 py-2 rounded-xl bg-purple-50 text-purple-700 border border-purple-200 text-xs font-bold hover:bg-purple-100">Analyser toute la bibliothèque à la place</button>
+    </div>`;
+    return;
+  }
+
+  if (!_harmListState) _harmListState = buildListHarmStateFromShoppingList(null, { respectAck: true });
+  const model = computeEffectiveReviewModel(_harmListState);
+  _harmListState._lastModel = model;
+
+  const totalCount = totalHarmIssuesCount(model);
+  const allUnacked = !_harmListState.focusNormKeys ? countShoppingListIssues(false) : totalCount;
+  const ackedCount = Math.max(0, allUnacked - countShoppingListIssues(true));
+
+  const tabCnt = document.getElementById("harm-tab-list-count");
+  if (tabCnt) tabCnt.textContent = countShoppingListIssues(true);
+
+  const headerParts = [];
+  if (_harmListState.revertSnapshot) {
+    headerParts.push(`<div class="bg-orange-50 border border-orange-300 rounded-xl px-3 py-2 text-[11px] font-bold text-orange-950">
+      ⚠️ <strong>Confirmation requise :</strong> ${escH(_harmListState.revertSnapshot.label)} crée un doublon ou un conflit ci-dessous. Choisissez votre action puis validez (ou annulez pour revenir en arrière).
+    </div>`);
+  } else if (ackedCount > 0) {
+    headerParts.push(`<label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-stone-600 cursor-pointer">
+      <input type="checkbox" ${!_harmListState.respectAck ? "checked" : ""} onchange="toggleHarmShowAcked(this.checked)" class="accent-purple-600 w-3.5 h-3.5">
+      Afficher aussi les choix déjà confirmés « garder séparés » (${ackedCount})
+    </label>`);
+  }
+
+  if (!totalCount) {
+    el.innerHTML = headerParts.join("") + `<div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 text-center space-y-1.5">
+      <div class="text-2xl">✅</div>
+      <div class="text-sm font-extrabold text-emerald-900">Tout est propre dans cette liste !</div>
+      <p class="text-xs text-emerald-800">Aucun doublon, conflit multi-magasins, nom proche, unité mixte ni anomalie détecté parmi les ${shoppingList.length} article(s) actuels.</p>
+    </div>`;
+    return;
+  }
+
+  el.innerHTML = headerParts.join("") + buildReviewIssuesHtml(model, "harm");
+  if (preserveScroll) el.scrollTop = prevScroll;
+}
+
+function scanLibraryForHarmonize() {
   const counts = {};
   const add = n => {
     if (n && typeof n === "string") {
@@ -2463,34 +4401,31 @@ function openHarmonizeModal() {
     let best = null;
     let bestKind = null;
     for (const g of groups) {
-      const k = harmMatchKind(g.seed.t, item.t);
+      const k = harmMatchKind(g.seed.t, item.t, g.seed.name, item.name);
       if (k === "exact") { best = g; bestKind = "exact"; break; }
-      if (k === "broad" && !best) { best = g; bestKind = "broad"; }
+      if (k === "typo" && bestKind !== "typo") { best = g; bestKind = "typo"; }
+      else if (k === "broad" && !best) { best = g; bestKind = "broad"; }
     }
     if (best) {
       best.items.push(item);
       if (bestKind === "broad") best.kind = "broad";
+      else if (bestKind === "typo" && best.kind === "exact") best.kind = "typo";
     } else {
       groups.push({ seed: item, kind: "exact", items: [item] });
     }
   });
 
-  // Masque les groupes dont toutes les variantes pointent déjà vers le même alias actif
   _harmGroups = groups
     .filter(g => g.items.length > 1)
-    .filter(g => {
-      const resolvedKeys = new Set(g.items.map(x => resolveAliasKey(x.name).key));
-      return resolvedKeys.size > 1;
-    })
+    .filter(g => new Set(g.items.map(x => resolveAliasKey(x.name).key)).size > 1)
     .map(g => {
       const sorted = g.items.slice().sort((a, b) => (b.n - a.n) || a.name.localeCompare(b.name, "fr"));
-      return {
-        canonical: sorted[0].name,
-        kind: g.kind,
-        variants: sorted.map(x => ({ name: x.name, n: x.n }))
-      };
+      return { canonical: sorted[0].name, kind: g.kind, variants: sorted.map(x => ({ name: x.name, n: x.n })) };
     })
-    .sort((a, b) => (a.kind === b.kind ? 0 : (a.kind === "exact" ? -1 : 1)) || (b.variants.length - a.variants.length))
+    .sort((a, b) => {
+      const rank = { exact: 0, typo: 1, broad: 2 };
+      return (rank[a.kind] - rank[b.kind]) || (b.variants.length - a.variants.length);
+    })
     .slice(0, 80);
 
   _harmGarbage = [];
@@ -2504,10 +4439,6 @@ function openHarmonizeModal() {
       }
     }
   }));
-
-  renderHarmonizeModal();
-  renderAliasStatus();
-  document.getElementById("harmonize-modal")?.classList.remove("hidden");
 }
 
 function renderHarmonizeModal() {
@@ -2515,21 +4446,21 @@ function renderHarmonizeModal() {
   if (!el) return;
   const parts = [];
   if (_harmGroups.length) {
-    const nExact = _harmGroups.filter(g => g.kind === "exact").length;
-    parts.push(`<div class="text-[10px] font-black uppercase text-purple-700 pt-1">🔗 Noms similaires détectés (${_harmGroups.length} groupe(s) • ${nExact} exact(s) pré-coché(s))</div>`);
+    parts.push(`<div class="text-[10px] font-black uppercase text-purple-700 pt-1">🔗 Noms similaires détectés (${_harmGroups.length} groupe(s) — cochez ce que vous confirmez)</div>`);
     _harmGroups.forEach((g, idx) => {
       const isExact = g.kind === "exact";
+      const lbl = isExact ? "Doublon →" : (g.kind === "typo" ? "Faute ? →" : "Optionnel →");
       parts.push(`<div class="bg-white border ${isExact ? "border-purple-200" : "border-stone-200"} rounded-xl px-2.5 py-2 space-y-1">
         <label class="flex items-center gap-2 text-[11px] font-bold cursor-pointer">
-          <input type="checkbox" id="harm-ck-${idx}" ${isExact ? "checked" : ""} class="accent-purple-600 w-4 h-4 shrink-0">
-          <span class="shrink-0">${isExact ? "Regrouper en" : "Optionnel →"}</span>
+          <input type="checkbox" id="harm-ck-${idx}" class="accent-purple-600 w-4 h-4 shrink-0">
+          <span class="shrink-0">${lbl}</span>
           <input type="text" id="harm-name-${idx}" value="${escH(g.canonical)}" onclick="event.stopPropagation()" class="flex-1 min-w-[100px] px-2 py-1 border border-stone-200 rounded-lg text-[11px] font-bold outline-none focus:border-purple-400">
         </label>
         <div class="text-[10px] text-stone-500 pl-6">${g.variants.map(v => `${escH(v.name)} (×${v.n})`).join(" · ")}</div>
       </div>`);
     });
   } else {
-    parts.push('<div class="text-xs text-stone-500 text-center py-4">Aucun nouveau nom similaire détecté. 👍</div>');
+    parts.push('<div class="text-xs text-stone-500 text-center py-4">Aucun nouveau nom similaire détecté dans la bibliothèque. 👍</div>');
   }
   if (_harmGarbage.length) {
     parts.push(`<div class="text-[10px] font-black uppercase text-amber-700 pt-2">🗑 Lignes parasites détectées dans les recettes (${_harmGarbage.length} — décochées par défaut)</div>`);
@@ -2546,7 +4477,6 @@ function renderHarmonizeModal() {
   el.innerHTML = parts.join("");
 }
 
-// Enregistre un regroupement « pour les courses »
 function addAliasGroup(canonical, variants) {
   const cleanCanon = String(canonical || "").trim();
   const canonKey = normalizeIngredientKey(cleanCanon);
@@ -2564,7 +4494,6 @@ function addAliasGroup(canonical, variants) {
     if (!entry.variantes.some(x => x.toLowerCase() === cleanV.toLowerCase())) entry.variantes.push(cleanV);
     if (!entry.keys.includes(k)) entry.keys.push(k);
   });
-  // Évite qu'une même clé soit dans 2 groupes différents
   aliasGroups.forEach(g => {
     if (g === entry) return;
     g.variantes = (g.variantes || []).filter(v => !entry.keys.includes(normalizeIngredientKey(v)) && normalizeIngredientKey(v) !== entry.canonKey);
@@ -2573,7 +4502,6 @@ function addAliasGroup(canonical, variants) {
   aliasGroups = aliasGroups.filter(g => Array.isArray(g.keys) && g.keys.length > 0);
 }
 
-// Renomme vraiment partout (uniquement si l'utilisateur coche l'option)
 function renameEverywhere(variant, canonical) {
   const vLow = String(variant || "").toLowerCase().trim();
   const ck = normalizeIngredientKey(canonical);
@@ -2605,7 +4533,6 @@ function renameEverywhere(variant, canonical) {
   }
 }
 
-// Fusionne les doublons de la liste active en préservant unités, coches, stockAdded, variantes et sources
 function dedupeShoppingListByNorm() {
   const map = {};
   const out = [];
@@ -2614,7 +4541,6 @@ function dedupeShoppingListByNorm() {
     const conv = normalizeShoppingUnit(it.unit);
     const q = (parseFloat(it.qty) || 0) * conv.mult;
     const u = conv.unit;
-    // stockDeductedQty et stockAddedQty sont déjà stockés en unités de base (g/ml/pièce...)
     const sdq = parseFloat(it.stockDeductedQty) || 0;
     const saq = parseFloat(it.stockAddedQty) || 0;
 
@@ -2626,7 +4552,7 @@ function dedupeShoppingListByNorm() {
     if (sdq > 0) it.stockDeductedQty = sdq;
     if (saq > 0) it.stockAddedQty = saq;
 
-    const k = `${it.normKey}__${u}`;
+    const k = buildLineUniqueKey(it.normKey, u, it.store, it.variant, it.checked);
     if (map[k]) {
       const target = map[k];
       target.qty = Math.round((target.qty + q) * 10) / 10;
@@ -2653,6 +4579,11 @@ function dedupeShoppingListByNorm() {
 }
 
 function applyHarmonize() {
+  if (_harmonizeScope === "list") {
+    applyHarmonizeListMode();
+    return;
+  }
+
   let nAlias = 0, nRename = 0, nDel = 0;
   const renameMeals = !!document.getElementById("harm-rename-meals")?.checked;
   _harmGroups.forEach((g, idx) => {
@@ -2674,27 +4605,74 @@ function applyHarmonize() {
     nDel++;
   });
   if (nAlias || nRename || nDel) {
-    if (nAlias) {
-      saveAliasGroups();
-      dedupeShoppingListByNorm();
-      saveShoppingList();
-    }
+    if (nAlias) saveAliasGroups();
     if (renameMeals || nDel) {
-      saveMeals();
-      saveRecurring();
-      saveStock();
-      saveProductPrefs();
+      saveMeals(); saveRecurring(); saveStock(); saveProductPrefs();
       if (renameMeals) saveItemPrices();
     }
+    if (nAlias) reconcileAfterBulkStoreChange("Alias bibliothèque");
     renderAll();
     renderAliasStatus();
-    notify(`🧬 ${nAlias} regroupement(s) de courses enregistré(s)` + (nRename ? `, ${nRename} renommage(s) dans les plats` : "") + (nDel ? `, ${nDel} ligne(s) nettoyée(s)` : "") + ".");
+    notify(`🧬 ${nAlias} regroupement(s) enregistré(s)` + (nRename ? `, ${nRename} renommage(s) dans les plats` : "") + (nDel ? `, ${nDel} ligne(s) nettoyée(s)` : "") + ".");
   } else {
     notify("Aucune sélection : aucune modification effectuée.");
   }
   _harmGroups = [];
   _harmGarbage = [];
   closeHarmonizeModal();
+}
+
+function applyHarmonizeListMode() {
+  if (!_harmListState || !_harmListState._lastModel) {
+    closeHarmonizeModal();
+    return;
+  }
+  const model = _harmListState._lastModel;
+  const rs = _harmListState.revertSnapshot;
+  const rememberAliases = !!document.getElementById("harm-remember-aliases")?.checked;
+  const renameMeals = !!document.getElementById("harm-rename-meals")?.checked;
+
+  model.multiStoreDecisions.forEach(ms => { ms.remember = rememberAliases; });
+  model.nameDecisions.forEach(nd => { nd.remember = rememberAliases; });
+
+  const res = applyRecipeFixesAndRenames(model, renameMeals, true);
+  let nStorePref = res.nStorePref;
+
+  if (rs && rs.saveStorePref && rememberAliases) {
+    const sp = rs.saveStorePref;
+    const movedItem = model.effectiveItems.find(x =>
+      String(x.id) === String(rs.itemId) || (Array.isArray(x._mergedIds) && x._mergedIds.some(mid => String(mid) === String(rs.itemId)))
+    );
+    const finalStore = movedItem ? movedItem.store : sp.store;
+    const finalAisle = movedItem ? movedItem.aisle : sp.aisle;
+    rememberProductPref(sp.name, finalStore, finalAisle, { deferSave: true, manual: true });
+    nStorePref++;
+  }
+
+  if (nStorePref) saveProductPrefs();
+  if (res.nAlias) saveAliasGroups();
+  if (res.nMealEdit) {
+    saveMeals(); saveRecurring(); saveStock(); saveProductPrefs(); saveItemPrices();
+  }
+
+  let prefsChanged = false;
+  if (_harmListState.dirtyPrefs && typeof unitPrefs === "object" && unitPrefs) {
+    Object.keys(_harmListState.dirtyPrefs.weights || {}).forEach(k => {
+      unitPrefs[k] = Object.assign({}, unitPrefs[k] || {}, _harmListState.dirtyPrefs.weights[k]);
+      prefsChanged = true;
+    });
+  }
+  if (prefsChanged && typeof saveUnitPrefs === "function") saveUnitPrefs();
+
+  shoppingList = finalizeQuantities(model.effectiveItems.map(cleanTempReviewFields));
+  saveShoppingList();
+  _harmListState = null;
+  if (countShoppingListIssues(true) === 0) _pendingRelocateAlert = null;
+  renderAll();
+  renderAliasStatus();
+  closeHarmonizeModal();
+  const labelAction = rs ? (rs.mode === "add" ? "Ajout confirmé" : "Déplacement confirmé") : "Liste harmonisée";
+  notify(`🧬 ${labelAction} (${shoppingList.length} article(s))` + (res.nAlias ? ` • ${res.nAlias} alias` : "") + (nStorePref ? ` • ${nStorePref} magasin(s)` : "") + (res.nMealEdit ? ` • ${res.nMealEdit} recette(s)` : "") + ".");
 }
 
 function applyHarmonizeJson() {
@@ -2722,21 +4700,16 @@ function applyHarmonizeJson() {
   });
   if (nAlias) {
     saveAliasGroups();
-    dedupeShoppingListByNorm();
-    saveShoppingList();
+    reconcileAfterBulkStoreChange("Alias JSON");
   }
   if (renameMeals) {
-    saveMeals();
-    saveRecurring();
-    saveStock();
-    saveProductPrefs();
-    saveItemPrices();
+    saveMeals(); saveRecurring(); saveStock(); saveProductPrefs(); saveItemPrices();
   }
   renderAll();
   renderAliasStatus();
   ta.value = "";
   toggleHarmonizePasteBox();
-  notify(`🧬 JSON appliqué : ${nAlias} regroupement(s) de courses` + (nRename ? `, ${nRename} renommage(s) dans les plats` : "") + ".");
+  notify(`🧬 JSON appliqué : ${nAlias} regroupement(s)` + (nRename ? `, ${nRename} renommage(s) dans les plats` : "") + ".");
 }
 
 function removeAliasGroup(idx) {
@@ -2754,13 +4727,13 @@ function renderAliasStatus() {
   const n = Array.isArray(aliasGroups) ? aliasGroups.length : 0;
   const tot = n ? aliasGroups.reduce((s, g) => s + (Array.isArray(g.variantes) ? g.variantes.length : 0), 0) : 0;
   if (!n) {
-    el.innerHTML = '<span class="text-[11px] text-stone-400">Aucun regroupement enregistré pour l\'instant.</span>';
+    el.innerHTML = '<span class="text-[11px] text-stone-400">Aucun regroupement mémorisé pour l\'instant.</span>';
     return;
   }
   el.innerHTML = `
     <div class="space-y-1.5">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="text-[11px] font-bold text-purple-700">${n} regroupement(s) actif(s) (${tot} variante(s)) — fusionnés dans les courses.</span>
+        <span class="text-[11px] font-bold text-purple-700">${n} regroupement(s) mémorisé(s) (${tot} variante(s)) — fusionnés automatiquement aux courses.</span>
         <button type="button" onclick="clearAliasGroups()" class="text-[11px] font-bold text-red-500 hover:underline">Tout effacer</button>
       </div>
       <details class="bg-purple-50/50 border border-purple-200 rounded-xl p-2 text-[11px]">
@@ -2781,7 +4754,7 @@ function renderAliasStatus() {
 
 function clearAliasGroups() {
   if (!aliasGroups.length) return;
-  if (!confirm("Effacer tous les regroupements de noms ? Les noms dans vos plats ne sont pas affectés ; les lignes déjà fusionnées de la liste actuelle resteront fusionnées jusqu'à la prochaine génération.")) return;
+  if (!confirm("Effacer tous les regroupements mémorisés ? Les noms dans vos plats ne sont pas affectés ; les lignes déjà fusionnées de la liste actuelle resteront fusionnées jusqu'à la prochaine génération.")) return;
   aliasGroups = [];
   saveAliasGroups();
   renderShoppingList();
@@ -2790,5 +4763,9 @@ function clearAliasGroups() {
 }
 
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", () => { if (typeof renderAliasStatus === "function") renderAliasStatus(); });
+  document.addEventListener("DOMContentLoaded", () => {
+    if (typeof renderAliasStatus === "function") renderAliasStatus();
+    if (typeof updateHarmonizeListBadge === "function") updateHarmonizeListBadge();
+    if (typeof renderRelocateAlertBanner === "function") renderRelocateAlertBanner();
+  });
 }

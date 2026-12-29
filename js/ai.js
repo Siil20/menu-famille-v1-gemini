@@ -1,3 +1,4 @@
+// Menu Famille V1.1-harm-multimag-2026-12-29 — js/ai.js
 let _preferredModel = safeStorage.getItem("g1_geminiModel") || "";
 let _aiSortItems = null;
 let _aiSortAffShown = [];
@@ -464,8 +465,15 @@ function applyAiSort() {
     const it = _aiSortItems[a.i];
     if (!it || removedIds[it.id]) return;
     if (a.store && stores.includes(a.store)) it.store = a.store;
-    if (a.aisle) it.aisle = a.aisle;
-    productPrefs[it.normKey] = { store: it.store, aisle: it.aisle };
+    if (a.aisle) {
+      const sAisles = aislesConfig[it.store] || [];
+      it.aisle = sAisles.includes(a.aisle)
+        ? a.aisle
+        : (typeof bestAisleForStore === "function" ? bestAisleForStore(it.name, it.store, a.aisle) : (sAisles[0] || "Autres"));
+    }
+    if (it.harmAck) delete it.harmAck;
+    if (typeof rememberProductPref === "function") rememberProductPref(it.name, it.store, it.aisle, { deferSave: true, manual: true });
+    else productPrefs[it.normKey] = { store: it.store, aisle: it.aisle };
     nAff++;
   });
 
@@ -476,6 +484,7 @@ function applyAiSort() {
     if (f.name) { a.name = f.name; a.normKey = normalizeIngredientKey(f.name); }
     if (f.qty != null) a.qty = parseFloat(f.qty) || a.qty;
     if (f.unit) a.unit = f.unit;
+    if (a.harmAck) delete a.harmAck;
     (b.sources || []).forEach(s => { if (!a.sources.includes(s)) a.sources.push(s); });
     removedIds[b.id] = true;
     nFus++;
@@ -484,9 +493,15 @@ function applyAiSort() {
   if (nStk || nFus) shoppingList = shoppingList.filter(it => !removedIds[it.id]);
   if (nStk || nAff || nFus) {
     saveProductPrefs();
-    saveShoppingList();
+    let bulkInfo = null;
+    if (nAff && typeof reconcileAfterBulkStoreChange === "function") {
+      bulkInfo = reconcileAfterBulkStoreChange("Tri IA");
+    } else {
+      saveShoppingList();
+    }
     renderShoppingList();
-    notify(`✅ IA appliquée : ${nStk} retiré(s) (en stock), ${nAff} affectation(s), ${nFus} fusion(s).`);
+    const extra = bulkInfo && bulkInfo.issues ? ` • ${bulkInfo.issues} point(s) à confirmer dans Harmoniser` : "";
+    notify(`✅ IA appliquée : ${nStk} retiré(s) (en stock), ${nAff} affectation(s), ${nFus} fusion(s)${extra}.`);
   }
   _aiSortItems = null;
   closeAiSortModal();

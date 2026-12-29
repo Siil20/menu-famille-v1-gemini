@@ -1,3 +1,4 @@
+// Menu Famille V1.1-harm-multimag-2026-12-29 — js/storage.js
 const _memoryStorage = {};
 const safeStorage = {
   getItem(key) {
@@ -485,7 +486,7 @@ function syncToCloud() {
     meals, weeksData, startDate, defaultGuests,
     shoppingList, recurringGroups, shoppingHistory,
     productPrefs, manualQtyOverrides, itemPrices,
-    stores, aislesConfig, stock, stockLocations, vacationMode, randomRules, aliasGroups, unitPrefs, unitPrefs,
+    stores, aislesConfig, stock, stockLocations, vacationMode, randomRules, aliasGroups, unitPrefs,
     updatedAt: new Date().toISOString()
   };
   // Nettoyage des éventuels undefined + update() qui remplace intégralement chaque map racine
@@ -555,7 +556,7 @@ function exportData() {
     version: "g1", meals, weeksData, startDate, defaultGuests,
     shoppingList, recurringGroups, shoppingHistory,
     productPrefs, manualQtyOverrides, itemPrices,
-    stores, aislesConfig, stock, stockLocations, vacationMode, randomRules, aliasGroups
+    stores, aislesConfig, stock, stockLocations, vacationMode, randomRules, aliasGroups, unitPrefs
   };
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
