@@ -5,6 +5,8 @@ let pendingDishRemoval = null;
 let pendingQuickItem = null;
 let activePriceNormKey = null;
 let openStores = safeJsonParse("g1_openStores", {});
+let prefsSearch = "";
+let prefsStoreFilter = "all";
 
 const DEFAULT_PRICES_MAP = {};
 DEFAULT_PRICES_RAW.forEach(([k, v]) => {
@@ -20,22 +22,176 @@ function priceOf(it) {
   return p * b.qty;
 }
 
-// Recherche une affectation mémorisée (exacte ou singulier/pluriel) et vérifie qu'elle existe toujours dans la config
-function lookupProductPref(name) {
-  const key = normalizeIngredientKey(name);
-  const altKey = key.endsWith("s") ? key.slice(0, -1) : (key + "s");
-  const pref = productPrefs[key] || productPrefs[altKey];
+// Signature de mots normalisée (conserve les mots distinctifs : rouge, vert, vrac, individuel, cerise...)
+function prefMatchSignature(rawName) {
+  const STOP = new Set(["de", "du", "des", "d", "la", "le", "les", "l", "a", "au", "aux", "en", "et", "un", "une"]);
+  return String(rawName || "")
+    .toLowerCase()
+    .replace(/œ/g, "oe")
+    .replace(/æ/g, "ae")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/steack/g, "steak")
+    .replace(/knaki|kancki/g, "knacki")
+    .replace(/\bpdt\b/g, "pomme terre")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(w => w && w.length > 1 && !STOP.has(w))
+    .map(w => (w.length > 3 ? w.replace(/(e?s|x)$/, "") : w))
+    .sort()
+    .join(" ");
+}
+
+function validatePrefEntry(pref) {
   if (!pref || !pref.store || !stores.includes(pref.store)) return null;
   const storeAisles = aislesConfig[pref.store] || [];
   const aisle = storeAisles.includes(pref.aisle) ? pref.aisle : (storeAisles[0] || "Autres");
   return { store: pref.store, aisle };
 }
 
-function rememberProductPref(nameOrKey, store, aisle) {
+// Recherche une affectation mémorisée (exacte, ±s, puis signature souple qui distingue les variantes)
+function lookupProductPref(name) {
+  const key = normalizeIngredientKey(name);
+  if (!key) return null;
+  const altKey = key.endsWith("s") ? key.slice(0, -1) : (key + "s");
+  const direct = validatePrefEntry(productPrefs[key] || productPrefs[altKey]);
+  if (direct) return direct;
+
+  const sig = prefMatchSignature(name);
+  if (!sig) return null;
+  let best = null;
+  let bestScore = -1;
+  Object.keys(productPrefs).forEach(k => {
+    if (prefMatchSignature(k) !== sig) return;
+    const valid = validatePrefEntry(productPrefs[k]);
+    if (!valid) return;
+    const p = productPrefs[k];
+    const score = (p.manual ? 1000 : 0) + (parseInt(p.count, 10) || 1) * 10 + (p.aisle !== "Autres" ? 5 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = valid;
+    }
+  });
+  return best;
+}
+
+function rememberProductPref(nameOrKey, store, aisle, opts = {}) {
   const key = normalizeIngredientKey(nameOrKey);
-  if (!key || !store) return;
-  productPrefs[key] = { store, aisle };
-  saveProductPrefs();
+  if (!key || !store || !stores.includes(store)) return;
+  const storeAisles = aislesConfig[store] || [];
+  const cleanAisle = storeAisles.includes(aisle) ? aisle : (storeAisles[0] || "Autres");
+  const prev = productPrefs[key];
+  const sameChoice = prev && prev.store === store && prev.aisle === cleanAisle;
+  const count = sameChoice ? ((parseInt(prev.count, 10) || 1) + 1) : 1;
+  const isManual = opts.manual !== undefined ? !!opts.manual : true;
+  productPrefs[key] = {
+    store,
+    aisle: cleanAisle,
+    count,
+    manual: isManual,
+    updatedAt: new Date().toISOString()
+  };
+  if (!opts.deferSave) saveProductPrefs();
+}
+
+// Apprend automatiquement les habitudes magasin / rayon depuis l'historique et la liste courante validée
+function learnPrefsFromShoppingData(includeCurrent = true, silent = false) {
+  const votes = {}; // normKey -> Map("store||aisle" -> { store, aisle, score, count })
+  const addVote = (item, weight) => {
+    if (!item || !item.name || !item.store || !stores.includes(item.store)) return;
+    const storeAisles = aislesConfig[item.store] || [];
+    const aisle = storeAisles.includes(item.aisle) ? item.aisle : "";
+    if (!aisle) return;
+    const nk = normalizeIngredientKey(item.name);
+    if (!nk) return;
+    if (!votes[nk]) votes[nk] = {};
+    const vKey = `${item.store}||${aisle}`;
+    if (!votes[nk][vKey]) votes[nk][vKey] = { store: item.store, aisle, score: 0, count: 0 };
+    const realAisleBonus = aisle === "Autres" ? 0.25 : 1;
+    votes[nk][vKey].score += weight * realAisleBonus;
+    votes[nk][vKey].count += 1;
+  };
+
+  (shoppingHistory || []).forEach((h, idx) => {
+    // Les listes plus récentes pèsent un peu plus
+    const recencyWeight = Math.max(0.5, 1.5 - idx * 0.08);
+    (h.items || []).forEach(it => addVote(it, recencyWeight));
+  });
+  if (includeCurrent) {
+    (shoppingList || []).forEach(it => addVote(it, 2));
+  }
+
+  let added = 0, updated = 0;
+  Object.keys(votes).forEach(nk => {
+    const candidates = Object.values(votes[nk]).sort((a, b) => b.score - a.score || b.count - a.count);
+    if (!candidates.length) return;
+    const win = candidates[0];
+    const existing = productPrefs[nk];
+    if (!existing || !existing.store || !stores.includes(existing.store)) {
+      productPrefs[nk] = {
+        store: win.store,
+        aisle: win.aisle,
+        count: win.count,
+        manual: false,
+        updatedAt: new Date().toISOString()
+      };
+      added++;
+    } else if (existing.aisle === "Autres" && win.aisle !== "Autres") {
+      productPrefs[nk] = {
+        store: win.store,
+        aisle: win.aisle,
+        count: Math.max(win.count, (parseInt(existing.count, 10) || 1)),
+        manual: !!existing.manual,
+        updatedAt: new Date().toISOString()
+      };
+      updated++;
+    } else if (!existing.manual && (existing.store !== win.store || existing.aisle !== win.aisle) && win.count >= 2) {
+      productPrefs[nk] = {
+        store: win.store,
+        aisle: win.aisle,
+        count: win.count,
+        manual: false,
+        updatedAt: new Date().toISOString()
+      };
+      updated++;
+    } else if (existing.store === win.store && existing.aisle === win.aisle && win.count > (parseInt(existing.count, 10) || 1)) {
+      existing.count = win.count;
+    }
+  });
+
+  if (added || updated) {
+    saveProductPrefs();
+    if (document.getElementById("prefs-panel") && !document.getElementById("prefs-panel").classList.contains("hidden")) {
+      renderPrefsPanel();
+    }
+  }
+  if (!silent) {
+    notify(added || updated
+      ? `🧠 Habitudes apprises : ${added} nouveau(x) produit(s), ${updated} rayon(s) affiné(s).`
+      : "🧠 Rien de nouveau à apprendre : votre mémoire est déjà à jour.");
+  }
+  return { added, updated };
+}
+
+function reapplyPrefsToCurrentList() {
+  let moved = 0;
+  shoppingList.forEach(it => {
+    if (it.checked) return;
+    const pref = lookupProductPref(it.name);
+    if (!pref) return;
+    if (it.store !== pref.store || it.aisle !== pref.aisle) {
+      it.store = pref.store;
+      it.aisle = pref.aisle;
+      moved++;
+    }
+  });
+  if (moved) {
+    saveShoppingList();
+    renderShoppingList();
+    notify(`⚡ ${moved} article(s) reclassé(s) selon vos habitudes mémorisées.`);
+  } else {
+    notify("Tous les articles non cochés suivent déjà vos habitudes 👍");
+  }
 }
 
 function guessStoreAndAisle(name) {
@@ -1028,8 +1184,11 @@ function saveCurrentListToHistory() {
   const label = `Courses du ${new Date().toLocaleDateString("fr-FR")} à ${new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })} (${shoppingList.length} art.)`;
   shoppingHistory.unshift({ id: Date.now(), label, items: JSON.parse(JSON.stringify(shoppingList)), totalCost: Math.round(totalCost * 100) / 100 });
   shoppingHistory = shoppingHistory.slice(0, 15);
+  const learned = learnPrefsFromShoppingData(true, true);
   saveHistory(); renderRecurringAndHistory();
-  notify("🔖 Liste mémorisée dans l'historique.");
+  notify(learned.added || learned.updated
+    ? `🔖 Liste mémorisée + 🧠 ${learned.added} nouveau(x) produit(s) appris (${learned.updated} affiné(s)).`
+    : "🔖 Liste mémorisée dans l'historique.");
 }
 
 function restoreHistoryList(id) {
@@ -1223,19 +1382,36 @@ function openPrefsFromCourses() {
   }, 50);
 }
 
-function renderPrefsPanel() {
-  const p = document.getElementById("prefs-panel");
-  if (!p) return;
-  const keys = Object.keys(productPrefs);
-  if (!keys.length) {
-    p.innerHTML = '<div class="text-xs text-stone-500 py-2">Aucune affectation mémorisée.</div>';
-    return;
+function setPrefsSearch(val) {
+  prefsSearch = String(val || "");
+  renderPrefsRowsOnly();
+}
+
+function setPrefsStoreFilter(storeVal) {
+  prefsStoreFilter = storeVal;
+  renderPrefsPanel();
+}
+
+function buildPrefsRowsHtml() {
+  let keys = Object.keys(productPrefs);
+  if (prefsStoreFilter !== "all") {
+    keys = keys.filter(k => productPrefs[k]?.store === prefsStoreFilter);
   }
-  p.innerHTML = keys.sort((a, b) => a.localeCompare(b, "fr")).map(k => {
+  if (prefsSearch.trim()) {
+    keys = keys.filter(k => matchesSearchQuery(prefsSearch, k, productPrefs[k]?.store, productPrefs[k]?.aisle));
+  }
+  if (!keys.length) {
+    return '<div class="text-xs text-stone-400 italic py-3 text-center">Aucune affectation pour ce filtre.</div>';
+  }
+  return keys.sort((a, b) => a.localeCompare(b, "fr")).map(k => {
     const pref = productPrefs[k] || {};
+    const cnt = parseInt(pref.count, 10) || 1;
     return `
       <div class="flex flex-wrap items-center gap-1.5 bg-stone-50 border border-stone-200 rounded-xl px-2 py-1.5">
-        <span class="text-[11px] font-bold flex-1 min-w-[100px] truncate">${escH(k)}</span>
+        <div class="flex-1 min-w-[110px] flex items-center gap-1 min-w-0">
+          <span class="text-[11px] font-bold truncate" title="${escH(k)}">${escH(k)}</span>
+          ${cnt > 1 ? `<span class="text-[9px] font-black px-1.5 py-0.2 rounded-full bg-orange-100 text-orange-800 shrink-0" title="Nombre d'utilisations">×${cnt}</span>` : ""}
+        </div>
         <select onchange="updatePrefEntry('${escA(k)}','store',this.value)" class="px-1.5 py-1 border border-stone-200 rounded-lg text-[11px] font-bold bg-white max-w-[105px]">
           ${stores.map(s => `<option value="${escH(s)}" ${s === pref.store ? "selected" : ""}>${escH(s)}</option>`).join("")}
         </select>
@@ -1245,6 +1421,36 @@ function renderPrefsPanel() {
         <button onclick="deletePrefEntry('${escA(k)}')" class="px-1.5 py-1 bg-red-50 text-red-600 border border-red-200 rounded-lg text-[11px] font-bold">✕</button>
       </div>`;
   }).join("");
+}
+
+function renderPrefsRowsOnly() {
+  const rowsEl = document.getElementById("prefs-panel-rows");
+  if (rowsEl) rowsEl.innerHTML = buildPrefsRowsHtml();
+}
+
+function renderPrefsPanel() {
+  const p = document.getElementById("prefs-panel");
+  if (!p) return;
+  const totalKeys = Object.keys(productPrefs).length;
+  const storePills = [`<button type="button" onclick="setPrefsStoreFilter('all')" class="px-2 py-0.5 rounded-lg text-[10px] font-bold border ${prefsStoreFilter === "all" ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-600 border-stone-200"}">Tous (${totalKeys})</button>`]
+    .concat(stores.map(s => {
+      const n = Object.values(productPrefs).filter(pr => pr?.store === s).length;
+      return `<button type="button" onclick="setPrefsStoreFilter('${escA(s)}')" class="px-2 py-0.5 rounded-lg text-[10px] font-bold border ${prefsStoreFilter === s ? "bg-stone-800 text-white border-stone-800" : "bg-white text-stone-600 border-stone-200"}">${escH(s)} (${n})</button>`;
+    })).join("");
+
+  p.innerHTML = `
+    <div class="space-y-2 pb-2 border-b border-stone-100 sticky top-0 bg-white z-10 pt-0.5">
+      <div class="flex flex-wrap gap-1.5">
+        <button type="button" onclick="learnPrefsFromShoppingData(true, false)" class="px-2.5 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px] font-bold hover:bg-indigo-100">🧠 Apprendre (liste &amp; histo.)</button>
+        <button type="button" onclick="reapplyPrefsToCurrentList()" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold hover:bg-emerald-100">⚡ Réappliquer à la liste</button>
+        ${totalKeys ? `<button type="button" onclick="resetAllProductPrefs()" class="px-2.5 py-1.5 rounded-xl bg-red-50 border border-red-200 text-red-600 text-[11px] font-bold hover:bg-red-100">🗑 Vider</button>` : ""}
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <input type="text" value="${escH(prefsSearch)}" oninput="setPrefsSearch(this.value)" placeholder="🔍 Filtrer un produit..." class="flex-1 min-w-[130px] px-2.5 py-1 border border-stone-200 rounded-lg text-xs outline-none focus:border-orange-500">
+        <div class="flex flex-wrap gap-1">${storePills}</div>
+      </div>
+    </div>
+    <div id="prefs-panel-rows" class="space-y-1.5">${buildPrefsRowsHtml()}</div>`;
 }
 
 function updatePrefEntry(key, field, value) {
@@ -1257,6 +1463,8 @@ function updatePrefEntry(key, field, value) {
   } else {
     productPrefs[key].aisle = value;
   }
+  productPrefs[key].manual = true;
+  productPrefs[key].updatedAt = new Date().toISOString();
   saveProductPrefs();
   renderPrefsPanel();
 }
@@ -1265,4 +1473,13 @@ function deletePrefEntry(key) {
   delete productPrefs[key];
   saveProductPrefs();
   renderPrefsPanel();
+}
+
+function resetAllProductPrefs() {
+  if (!Object.keys(productPrefs).length) return;
+  if (!confirm("Effacer toute la mémoire d'affectation magasin / rayon ?")) return;
+  productPrefs = {};
+  saveProductPrefs();
+  renderPrefsPanel();
+  notify("🧹 Mémoire d'affectations effacée.");
 }

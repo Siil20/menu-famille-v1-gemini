@@ -1,5 +1,6 @@
 let draggedSlotRef = null;
 let mobileDayIndex = 0;
+let _mobileUserNavigated = false;
 let activeModalRef = null;
 let modalSourceFilter = "Tous";
 let modalCourseFilter = "Tous";
@@ -111,11 +112,43 @@ function findCookStockMatches(ingName, normKey, baseUnit) {
   return { exactItems, exactTotal, nearItems };
 }
 
+function todayMobileDayIndex() {
+  if (!startDate) return -1;
+  const [sy, sm, sd] = String(startDate).split("-").map(Number);
+  if (!sy || !sm || !sd) return -1;
+  const start = new Date(sy, sm - 1, sd);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const diff = Math.round((today - start) / 86400000);
+  return (diff >= 0 && diff < 14) ? diff : -1;
+}
+
+function jumpMobileToToday() {
+  const target = currentSaturdayISO();
+  const changedWeek = target !== startDate;
+  if (changedWeek) {
+    startDate = target;
+    safeStorage.setItem("g1_startDate", startDate);
+    const sd = document.getElementById("start-date");
+    if (sd) sd.value = startDate;
+    syncToCloud();
+    renderPlanning();
+  }
+  _mobileUserNavigated = false;
+  const idx = todayMobileDayIndex();
+  mobileDayIndex = idx >= 0 ? idx : 0;
+  renderMobileDay();
+  notify(`📅 Positionné sur aujourd'hui (${formatDateShort(localISODate(new Date()))}).`);
+}
+
 function updateDates() {
   const val = document.getElementById("start-date")?.value;
   if (!val) return;
   startDate = val;
   safeStorage.setItem("g1_startDate", startDate);
+  const idx = todayMobileDayIndex();
+  mobileDayIndex = idx >= 0 ? idx : 0;
+  _mobileUserNavigated = idx < 0;
   syncToCloud();
   renderPlanning();
   renderMobileDay();
@@ -126,6 +159,14 @@ function shiftWeek(delta) {
   safeStorage.setItem("g1_startDate", startDate);
   const sd = document.getElementById("start-date");
   if (sd) sd.value = startDate;
+  const idx = todayMobileDayIndex();
+  if (idx >= 0) {
+    mobileDayIndex = idx;
+    _mobileUserNavigated = false;
+  } else {
+    mobileDayIndex = mobileDayIndex % 7;
+    _mobileUserNavigated = true;
+  }
   syncToCloud();
   renderPlanning();
   renderMobileDay();
@@ -134,15 +175,20 @@ function shiftWeek(delta) {
 
 function jumpToCurrentWeek() {
   const target = currentSaturdayISO();
-  if (target === startDate) { notify("Vous êtes déjà sur la semaine en cours."); return; }
+  const wasSameWeek = target === startDate;
   startDate = target;
   safeStorage.setItem("g1_startDate", startDate);
   const sd = document.getElementById("start-date");
   if (sd) sd.value = startDate;
-  syncToCloud();
+  _mobileUserNavigated = false;
+  const idx = todayMobileDayIndex();
+  mobileDayIndex = idx >= 0 ? idx : 0;
+  if (!wasSameWeek) syncToCloud();
   renderPlanning();
   renderMobileDay();
-  notify(`🏠 Semaine en cours (du ${formatDateShort(target)}).`);
+  notify(wasSameWeek
+    ? `📅 Aujourd'hui (${formatDateShort(localISODate(new Date()))}).`
+    : `🏠 Semaine en cours (du ${formatDateShort(target)}).`);
 }
 
 function renderPlanning() {
@@ -227,18 +273,30 @@ function renderEntriesInCell(entries) {
 }
 
 function changeMobileDay(delta) {
+  _mobileUserNavigated = true;
   mobileDayIndex = (mobileDayIndex + delta + 14) % 14;
   renderMobileDay();
 }
 
 function renderMobileDay() {
+  if (!_mobileUserNavigated) {
+    const todayIdx = todayMobileDayIndex();
+    if (todayIdx >= 0) mobileDayIndex = todayIdx;
+    else if (mobileDayIndex < 0 || mobileDayIndex >= 14) mobileDayIndex = 0;
+  }
   const wIdx = Math.floor(mobileDayIndex / 7);
   const dIdx = mobileDayIndex % 7;
   const wk = weekKeyForIndex(wIdx);
-  const dateStr = formatDateShort(addDaysISO(wk, dIdx));
+  const currentIso = addDaysISO(wk, dIdx);
+  const isToday = currentIso === localISODate(new Date());
+  const dateStr = formatDateShort(currentIso);
   const wl = document.getElementById("mobile-week-label");
   const dl = document.getElementById("mobile-day-label");
-  if (wl) wl.textContent = `Semaine ${wIdx + 1} (${formatDateShort(wk)})`;
+  if (wl) {
+    wl.innerHTML = isToday
+      ? `Semaine ${wIdx + 1} (${formatDateShort(wk)}) <span class="ml-1 px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-black">Aujourd'hui</span>`
+      : `Semaine ${wIdx + 1} (${formatDateShort(wk)}) <button type="button" onclick="jumpMobileToToday()" class="ml-1 px-1.5 py-0.2 rounded-full bg-orange-100 text-orange-700 hover:bg-orange-200 text-[9px] font-black">↩ Aujourd'hui</button>`;
+  }
   if (dl) dl.textContent = `${DAYS[dIdx]} ${dateStr}`;
   const container = document.getElementById("mobile-slots-container");
   if (!container) return;
