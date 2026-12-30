@@ -25,7 +25,7 @@ let _timerSeq = 0;
 
 const COMMON_ING_UNITS = [
   "g", "kg", "ml", "cl", "L",
-  "pièce(s)", "gousse(s)", "tranche(s)", "branche(s)", "brin(s)",
+  "pièce(s)", "gousse(s)", "tranche(s)", "branche(s)", "brin(s)", "feuille(s)",
   "boîte(s)", "sachet(s)", "paquet(s)", "pot(s)", "cube(s)",
   "c. à s.", "c. à c.", "pincée(s)"
 ];
@@ -115,9 +115,14 @@ function parseIngredientLine(rawLine) {
     .replace(/\s+/g, " ")
     .trim();
   txt = txt.replace(/^[☐☑✓•\-*·]+\s*/, "").trim();
-  if (!txt || /^(ingr[ée]dients?|pr[ée]paration|[ée]tapes?|notes?|nutrition)\s*:?$/i.test(txt)) return null;
+  if (
+    !txt ||
+    /^(ingr[ée]dients?|pr[ée]paration|[ée]tapes?|notes?|nutrition|quantit[ée] par portion)\s*:?$/i.test(txt) ||
+    /^(plats|source|taille de portion|temps de pr[ée]paration|temps de cuisson|les calories|graisse totale|glucides totaux|prot[ée]ines?)\s*:/i.test(txt) ||
+    /^(partag[ée] par mon recipe keeper|t[ée]l[ée]charger gratuitement)/i.test(txt)
+  ) return null;
 
-  const metricSlash = txt.match(/\/\s*(\d+(?:[.,]\d+)?\s*(?:kg|g|ml|cl|l)(?![a-zà-ÿ]).+)$/i);
+  const metricSlash = txt.match(/\/\s*(\d+(?:[.,]\d+)?\s*(?:kg|g|ml|cl|l)(?![a-zà-ÿœæ]).+)$/i);
   if (metricSlash) txt = metricSlash[1].trim();
 
   const trailingMult = txt.match(/^(.+?)\s*[*×x]\s*(\d+(?:[.,]\d+)?)\s*$/i);
@@ -138,38 +143,41 @@ function parseIngredientLine(rawLine) {
   txt = txt.replace(/^(\d+(?:[.,]\d+)?)\s*(?:g|kg|ml|cl|l)?\s*(?:-|–|\/|à)\s*\d+(?:[.,]\d+)?\s*/i, "$1 ");
   txt = txt.replace(/\s+/g, " ").trim();
 
+  // NB: ne jamais utiliser \b après un caractère accentué (café, thé, boîte…) ou un point (c. à s.) en JS
   const unitPattern = [
-    "(?:kg|mg|ml|cl|dl|l|g)(?![a-zà-ÿ])",
+    "cups?\s*[àa]\s*soupe",
+    "cups?\s*[àa]\s*(?:caf[ée]|th[ée])",
+    "cuill?(?:\.|[èe]r[ée]?e?s?)?\s*[àa]\s*soupe",
+    "cuill?(?:\.|[èe]r[ée]?e?s?)?\s*[àa]\s*(?:caf[ée]|th[ée])",
+    "c\.?\s*[àa]\s*(?:soupe|s\.?)",
+    "c\.?\s*[àa]\s*(?:caf[ée]|th[ée]|c\.?)",
+    "c\.?\s*soupe",
+    "c\.?\s*(?:caf[ée]|th[ée])",
+    "c[àa]s",
+    "c[àa]c",
+    "caf",
     "grammes?",
-    "pi[èe]ces?(?:\\(s\\))?",
-    "gousses?(?:\\(s\\))?",
-    "tranches?(?:\\(s\\))?",
-    "branches?(?:\\(s\\))?",
-    "brins?(?:\\(s\\))?",
-    "feuilles?(?:\\(s\\))?",
-    "bo[îi]tes?(?:\\(s\\))?",
-    "conserves?(?:\\(s\\))?",
-    "sachets?(?:\\(s\\))?",
-    "paquets?(?:\\(s\\))?",
-    "packs?(?:\\(s\\))?",
-    "pots?(?:\\(s\\))?",
-    "cubes?(?:\\(s\\))?",
-    "flacons?(?:\\(s\\))?",
-    "pinc[ée]es?(?:\\(s\\))?",
-    "cups?\\s*[àa]\\s*soupe",
-    "cups?\\s*[àa]\\s*caf[ée]",
-    "cuill?(?:\\.|[èe]res?)?\\s*[àa]\\s*soupe",
-    "cuill?(?:\\.|[èe]res?)?\\s*[àa]\\s*(?:caf[ée]|th[ée])",
-    "c\\.?\\s*[àa]\\s*(?:s\\.?|soupe)",
-    "c\\.?\\s*[àa]\\s*(?:c\\.?|caf[ée]|th[ée])",
-    "c[àa]s\\b",
-    "c[àa]c\\b",
-    "caf\\b"
+    "pi[èe]ces?(?:\(s\))?",
+    "gousses?(?:\(s\))?",
+    "tranches?(?:\(s\))?",
+    "branches?(?:\(s\))?",
+    "brins?(?:\(s\))?",
+    "feuilles?(?:\(s\))?",
+    "bo[îi]tes?(?:\(s\))?",
+    "conserves?(?:\(s\))?",
+    "sachets?(?:\(s\))?",
+    "paquets?(?:\(s\))?",
+    "packs?(?:\(s\))?",
+    "pots?(?:\(s\))?",
+    "cubes?(?:\(s\))?",
+    "flacons?(?:\(s\))?",
+    "pinc[ée]es?(?:\(s\))?",
+    "kg|mg|ml|cl|dl|l|g"
   ].join("|");
 
-  const artPattern = "(?:de\\s+la\\s+|de\\s+l'\\s*|du\\s+|des\\s+|de\\s+|d'\\s*)";
+  const artPattern = "(?:de\s+la\s+|de\s+l'\s*|du\s+|des\s+|de\s+de\s+|de\s+|d'\s*)";
   const re = new RegExp(
-    `^(\\d+(?:[.,]\\d+)?(?:\\s*\\/\\s*\\d+)?)\\s*(?:(${unitPattern})\\b)?\\s*(?:${artPattern})?(.+)$`,
+    `^(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?)\s*(?:(${unitPattern})(?![a-zà-ÿœæ])(?:\s+bomb[ée]e?s?)?)?\s*(?:${artPattern})?(.+)$`,
     "i"
   );
 
@@ -188,6 +196,7 @@ function parseIngredientLine(rawLine) {
     else if (/^tranche/i.test(unit)) unit = "tranche(s)";
     else if (/^branche/i.test(unit)) unit = "branche(s)";
     else if (/^brin/i.test(unit)) unit = "brin(s)";
+    else if (/^feuille/i.test(unit)) unit = "feuille(s)";
     else if (/^(bo[îi]te|conserve)/i.test(unit)) unit = "boîte(s)";
     else if (/^sachet/i.test(unit)) unit = "sachet(s)";
     else if (/^paquet/i.test(unit)) unit = "paquet(s)";
@@ -199,7 +208,10 @@ function parseIngredientLine(rawLine) {
     else if (/soupe|c\.?\s*[àa]\s*s|c[àa]s/i.test(unit)) unit = "c. à s.";
     else if (/caf[ée]|th[ée]|c\.?\s*[àa]\s*c|c[àa]c|caf/i.test(unit)) unit = "c. à c.";
 
-    let name = match[3].replace(/^(?:de\s+la\s+|de\s+l'\s*|du\s+|des\s+|de\s+|d'\s*)/i, "").trim();
+    let name = match[3]
+      .replace(/^\(s\)\s*/i, "")
+      .replace(/^(?:de\s+la\s+|de\s+l'\s*|du\s+|des\s+|de\s+de\s+|de\s+|d'\s*)/i, "")
+      .trim();
     if (!name) return null;
     name = name.charAt(0).toUpperCase() + name.slice(1);
     return { name, qty: Math.round(qty * 100) / 100, unit };
