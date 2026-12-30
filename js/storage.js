@@ -1,5 +1,32 @@
-// Menu Famille V1.1-final-2026-12-30 — js/storage.js
+// Menu Famille V1.1-final-2026-12-30b — js/storage.js
 const _memoryStorage = {};
+function freeLocalStorageSpace(keepKey = "") {
+  try {
+    // 1. Les photos & fiches recettes vivent désormais dans IndexedDB + Firebase : on purge tout reliquat localStorage
+    if (keepKey !== "g1_mealPhotos") window.localStorage.removeItem("g1_mealPhotos");
+    if (keepKey !== "g1_recipeDetails") window.localStorage.removeItem("g1_recipeDetails");
+    // 2. On réduit les snapshots quotidiens à 1 seul si nécessaire
+    if (keepKey !== "g1_dailySnapshots") {
+      const raw = window.localStorage.getItem("g1_dailySnapshots");
+      if (raw) {
+        try {
+          const snaps = JSON.parse(raw);
+          const keys = Object.keys(snaps).sort().reverse();
+          if (keys.length > 1) {
+            const slim = {};
+            slim[keys[0]] = snaps[keys[0]];
+            window.localStorage.setItem("g1_dailySnapshots", JSON.stringify(slim));
+          } else {
+            window.localStorage.removeItem("g1_dailySnapshots");
+          }
+        } catch (_) {
+          window.localStorage.removeItem("g1_dailySnapshots");
+        }
+      }
+    }
+  } catch (_) {}
+}
+
 const safeStorage = {
   getItem(key) {
     try { return window.localStorage.getItem(key); }
@@ -11,10 +38,22 @@ const safeStorage = {
     try {
       window.localStorage.setItem(key, str);
     } catch (e) {
-      if (!window._quotaWarned && !/mealPhotos|recipeDetails|dailySnapshots/.test(key)) {
-        window._quotaWarned = true;
-        console.warn("Stockage local saturé :", key, e);
-        if (typeof notify === "function") notify("⚠️ Cache navigateur plein : vos données restent synchronisées sur Firebase.");
+      // Tentative automatique de libération d'espace + réessai silencieux
+      if (!/mealPhotos|recipeDetails/.test(key)) {
+        freeLocalStorageSpace(key);
+        try {
+          window.localStorage.setItem(key, str);
+          return;
+        } catch (e2) {
+          if (key !== "g1_dailySnapshots") {
+            try { window.localStorage.removeItem("g1_dailySnapshots"); window.localStorage.setItem(key, str); return; } catch (_) {}
+          }
+          if (!window._quotaWarned && key !== "g1_dailySnapshots") {
+            window._quotaWarned = true;
+            console.warn("Stockage local saturé :", key, e2);
+            if (typeof notify === "function") notify("⚠️ Cache navigateur plein : vos données restent synchronisées sur Firebase.");
+          }
+        }
       }
     }
   },
@@ -23,6 +62,100 @@ const safeStorage = {
     try { window.localStorage.removeItem(key); } catch (e) {}
   }
 };
+
+// ==================== MINI CACHE INDEXEDDB (PHOTOS & FICHES RECETTES — HORS QUOTA 5 Mo) ====================
+const mediaCache = (() => {
+  const DB_NAME = "menu_famille_media_v1";
+  let _dbPromise = null;
+  function open() {
+    if (typeof indexedDB === "undefined") return Promise.resolve(null);
+    if (_dbPromise) return _dbPromise;
+    _dbPromise = new Promise(resolve => {
+      try {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const d = req.result;
+          if (!d.objectStoreNames.contains("photos")) d.createObjectStore("photos");
+          if (!d.objectStoreNames.contains("recipes")) d.createObjectStore("recipes");
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+    return _dbPromise;
+  }
+  async function getAll(storeName) {
+    const d = await open();
+    if (!d) return {};
+    return new Promise(resolve => {
+      try {
+        const tx = d.transaction(storeName, "readonly");
+        const st = tx.objectStore(storeName);
+        const out = {};
+        const cur = st.openCursor();
+        cur.onsuccess = ev => {
+          const c = ev.target.result;
+          if (c) { out[c.key] = c.value; c.continue(); }
+          else resolve(out);
+        };
+        cur.onerror = () => resolve({});
+      } catch (e) { resolve({}); }
+    });
+  }
+  async function put(storeName, key, val) {
+    const d = await open();
+    if (!d) return;
+    return new Promise(resolve => {
+      try {
+        const tx = d.transaction(storeName, "readwrite");
+        tx.objectStore(storeName).put(val, key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch (e) { resolve(false); }
+    });
+  }
+  async function putMany(storeName, mapObj) {
+    const d = await open();
+    if (!d || !mapObj) return;
+    const entries = Object.entries(mapObj);
+    if (!entries.length) return;
+    return new Promise(resolve => {
+      try {
+        const tx = d.transaction(storeName, "readwrite");
+        const st = tx.objectStore(storeName);
+        entries.forEach(([k, v]) => { if (k && v != null) st.put(v, k); });
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch (e) { resolve(false); }
+    });
+  }
+  async function del(storeName, key) {
+    const d = await open();
+    if (!d) return;
+    return new Promise(resolve => {
+      try {
+        const tx = d.transaction(storeName, "readwrite");
+        tx.objectStore(storeName).delete(key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch (e) { resolve(false); }
+    });
+  }
+  async function clearAll() {
+    const d = await open();
+    if (!d) return;
+    return new Promise(resolve => {
+      try {
+        const tx = d.transaction(["photos", "recipes"], "readwrite");
+        tx.objectStore("photos").clear();
+        tx.objectStore("recipes").clear();
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch (e) { resolve(false); }
+    });
+  }
+  return { getAll, put, putMany, del, clearAll };
+})();
 
 function safeJsonParse(key, fallback) {
   try {
@@ -181,6 +314,35 @@ if (!unitPrefs || typeof unitPrefs !== "object" || Array.isArray(unitPrefs)) uni
 let mealPhotos = safeJsonParse("g1_mealPhotos", {});
 let recipeDetails = safeJsonParse("g1_recipeDetails", {});
 
+// Migration transparente : déplace photos et fiches hors de localStorage (5 Mo) vers IndexedDB
+(async function hydrateAndMigrateMediaCache() {
+  try {
+    const hadLegacyPhotos = !!window.localStorage.getItem("g1_mealPhotos");
+    const hadLegacyRecipes = !!window.localStorage.getItem("g1_recipeDetails");
+    if (hadLegacyPhotos && Object.keys(mealPhotos).length) {
+      await mediaCache.putMany("photos", mealPhotos);
+      safeStorage.removeItem("g1_mealPhotos");
+    }
+    if (hadLegacyRecipes && Object.keys(recipeDetails).length) {
+      await mediaCache.putMany("recipes", recipeDetails);
+      safeStorage.removeItem("g1_recipeDetails");
+    }
+    const [cachedPhotos, cachedRecipes] = await Promise.all([
+      mediaCache.getAll("photos"),
+      mediaCache.getAll("recipes")
+    ]);
+    let addedPhotos = 0;
+    Object.keys(cachedPhotos).forEach(k => {
+      if (!mealPhotos[k]) { mealPhotos[k] = cachedPhotos[k]; addedPhotos++; }
+    });
+    Object.keys(cachedRecipes).forEach(k => {
+      if (!recipeDetails[k]) recipeDetails[k] = cachedRecipes[k];
+    });
+    if (addedPhotos && typeof renderMealList === "function") renderMealList();
+    if (typeof renderStorageUsageBox === "function") renderStorageUsageBox();
+  } catch (e) {}
+})();
+
 let db = null;
 let unsubscribeFirestore = null;
 let isApplyingRemoteUpdate = false;
@@ -257,7 +419,7 @@ async function saveMealPhoto(rawKey, dataUrl) {
   if (!rawKey || !dataUrl) return;
   const docKey = safeDocId(rawKey);
   mealPhotos[docKey] = dataUrl;
-  try { safeStorage.setItem("g1_mealPhotos", JSON.stringify(mealPhotos)); } catch (e) {}
+  mediaCache.put("photos", docKey, dataUrl);
   if (db && cloudEverConnected) {
     const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
     try {
@@ -274,8 +436,8 @@ async function deleteMealPhoto(rawKey) {
   const docKey = safeDocId(rawKey);
   if (mealPhotos[docKey]) {
     delete mealPhotos[docKey];
-    try { safeStorage.setItem("g1_mealPhotos", JSON.stringify(mealPhotos)); } catch (e) {}
   }
+  mediaCache.del("photos", docKey);
   if (db && cloudEverConnected) {
     const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
     try {
@@ -301,7 +463,7 @@ async function saveRecipeDetail(rawKey, detailObj) {
   if (!rawKey || !detailObj) return;
   const docKey = safeDocId(rawKey);
   recipeDetails[docKey] = detailObj;
-  try { safeStorage.setItem("g1_recipeDetails", JSON.stringify(recipeDetails)); } catch (e) {}
+  mediaCache.put("recipes", docKey, detailObj);
   if (db && cloudEverConnected) {
     const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
     try {
@@ -323,7 +485,7 @@ async function fetchRecipeDetail(meal) {
       const snap = await db.collection("families").doc(familyId).collection("recipes").doc(docKey).get();
       if (snap.exists) {
         recipeDetails[docKey] = snap.data();
-        try { safeStorage.setItem("g1_recipeDetails", JSON.stringify(recipeDetails)); } catch (e) {}
+        mediaCache.put("recipes", docKey, recipeDetails[docKey]);
         return recipeDetails[docKey];
       }
     } catch (e) { console.warn("Lecture fiche recette impossible :", e); }
@@ -341,8 +503,9 @@ async function loadPhotosFromCloud(familyId) {
       if (d && d.dataUrl) { mealPhotos[doc.id] = d.dataUrl; count++; }
     });
     if (count) {
-      try { safeStorage.setItem("g1_mealPhotos", JSON.stringify(mealPhotos)); } catch (e) {}
+      mediaCache.putMany("photos", mealPhotos);
       if (typeof renderMealList === "function") renderMealList();
+      if (typeof renderStorageUsageBox === "function") renderStorageUsageBox();
     }
   } catch (e) { console.warn("Chargement photos cloud :", e); }
 }
@@ -579,7 +742,7 @@ function snapshotDaily() {
     const today = localISODate(new Date());
     const snaps = safeJsonParse("g1_dailySnapshots", {});
     snaps[today] = { at: new Date().toISOString(), meals, weeksData, shoppingList, aislesConfig, stock, aliasGroups, unitPrefs };
-    Object.keys(snaps).sort().reverse().slice(7).forEach(k => delete snaps[k]);
+    Object.keys(snaps).sort().reverse().slice(3).forEach(k => delete snaps[k]);
     safeStorage.setItem("g1_dailySnapshots", JSON.stringify(snaps));
     if (typeof renderStorageUsageBox === "function") renderStorageUsageBox();
   } catch (e) {}
@@ -728,32 +891,34 @@ function renderStorageUsageBox() {
   const quotaBytes = 5 * 1024 * 1024;
   const pct = Math.min(100, Math.round((stats.totalBytes / quotaBytes) * 100));
   const barCol = pct >= 85 ? "bg-red-500" : (pct >= 60 ? "bg-amber-500" : "bg-emerald-500");
-  const mediaBytes = stats.photosBytes + stats.recipesBytes;
+  const nPhotos = Object.keys(mealPhotos || {}).length;
+  const nRecipes = Object.keys(recipeDetails || {}).length;
+  const hasMedia = nPhotos > 0 || nRecipes > 0 || stats.photosBytes > 0 || stats.recipesBytes > 0;
 
   el.innerHTML = `
     <div class="flex items-center justify-between gap-2">
-      <span class="font-extrabold text-stone-700">💾 Cache navigateur</span>
+      <span class="font-extrabold text-stone-700">💾 Stockage local (données)</span>
       <span class="font-black ${pct >= 85 ? "text-red-600" : (pct >= 60 ? "text-amber-700" : "text-stone-600")}">${fmtStorageKo(stats.totalBytes)} / ~5 Mo (${pct}%)</span>
     </div>
     <div class="w-full h-1.5 bg-stone-200 rounded-full overflow-hidden">
       <div class="h-full ${barCol} transition-all" style="width:${pct}%"></div>
     </div>
     <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] text-stone-500">
-      <span>Photos : <strong>${fmtStorageKo(stats.photosBytes)}</strong></span>
-      <span>Fiches : <strong>${fmtStorageKo(stats.recipesBytes)}</strong></span>
-      <span>Snapshots : <strong>${fmtStorageKo(stats.snapshotsBytes)}</strong></span>
       <span>Données : <strong>${fmtStorageKo(stats.coreBytes)}</strong></span>
+      <span>Snapshots : <strong>${fmtStorageKo(stats.snapshotsBytes)}</strong></span>
+      <span>Médias (IndexedDB) : <strong>${nPhotos} photo(s) • ${nRecipes} fiche(s)</strong></span>
     </div>
-    ${mediaBytes > 0 ? `<button type="button" onclick="clearLocalMediaCache()" class="w-full mt-1 bg-white border border-stone-300 text-stone-700 px-2.5 py-1.5 rounded-lg text-[11px] font-bold hover:bg-stone-100">🧹 Vider le cache local photos/fiches (garde le cloud)</button>` : ""}`;
+    ${hasMedia ? `<button type="button" onclick="clearLocalMediaCache()" class="w-full mt-1 bg-white border border-stone-300 text-stone-700 px-2.5 py-1.5 rounded-lg text-[11px] font-bold hover:bg-stone-100">🧹 Vider le cache local photos/fiches (garde le cloud)</button>` : ""}`;
 }
 
-function clearLocalMediaCache() {
+async function clearLocalMediaCache() {
   const msg = cloudEverConnected
     ? "Vider le cache local des photos et fiches recettes sur cet appareil ?\n\nVos photos et fiches restent sauvegardées dans Firebase et se rechargeront à la demande."
     : "⚠️ Vous n'êtes pas connecté à Firebase !\nVider le cache local supprimera définitivement les photos et fiches qui ne sont pas dans le cloud.\n\nContinuer quand même ?";
   if (!confirm(msg)) return;
   safeStorage.removeItem("g1_mealPhotos");
   safeStorage.removeItem("g1_recipeDetails");
+  await mediaCache.clearAll();
   mealPhotos = {};
   recipeDetails = {};
   window._quotaWarned = false;
