@@ -1,4 +1,4 @@
-const CACHE = 'menu-famille-gemini-v2';
+const CACHE = 'menu-famille-gemini-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -35,7 +35,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
-  if (url.hostname.endsWith('googleapis.com') || url.hostname.endsWith('gstatic.com')) return;
+  if (/(?:googleapis|gstatic|firebaseapp|firebaseio)\.com$/i.test(url.hostname)) return;
 
   e.respondWith(
     fetch(e.request)

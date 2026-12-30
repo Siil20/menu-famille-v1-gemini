@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Menu Famille V1.1-harm-multimag-2026-12-29 -->
+<!-- Menu Famille V1.1-final-2026-12-30 -->
 <html lang="fr">
 <head>
   <meta charset="UTF-8">
@@ -340,10 +340,19 @@
           </div>
         </div>
 
+        <!-- Recherche rapide dans la liste -->
+        <div class="flex items-center gap-2 pt-2 border-t border-stone-100">
+          <div class="relative flex-1">
+            <input type="text" id="shopping-search-input" oninput="setShoppingSearch(this.value)" onkeydown="if(event.key==='Escape'){clearShoppingSearch();}" placeholder="🔍 Filtrer la liste (produit, rayon ou plat)..." class="w-full px-3 py-1.5 pr-8 border border-stone-200 rounded-xl text-xs bg-stone-50 focus:bg-white outline-none focus:border-orange-500">
+            <button type="button" id="shopping-search-clear" onclick="clearShoppingSearch()" title="Effacer le filtre" class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 text-xs font-black">✕</button>
+          </div>
+          <span id="shopping-search-count" class="hidden text-[11px] font-bold text-orange-700 bg-orange-50 border border-orange-200 px-2.5 py-1 rounded-xl shrink-0"></span>
+        </div>
+
         <!-- Ajout rapide -->
         <div class="flex flex-wrap gap-2 pt-2 border-t border-stone-100">
-          <input type="text" id="quick-item-name" placeholder="Ajouter un produit (ex: Tomates, Oignon rouge...)" class="flex-1 min-w-[160px] px-3 py-2 border border-stone-200 rounded-xl text-xs outline-none focus:border-orange-500">
-          <input type="number" id="quick-item-qty" value="1" step="0.5" min="0.1" class="w-16 px-2 py-2 border border-stone-200 rounded-xl text-xs font-bold text-center outline-none">
+          <input type="text" id="quick-item-name" onkeydown="if(event.key==='Enter'){event.preventDefault();addQuickShoppingItem();}" placeholder="Ajouter un produit (ex: Tomates, Oignon rouge...)" class="flex-1 min-w-[160px] px-3 py-2 border border-stone-200 rounded-xl text-xs outline-none focus:border-orange-500">
+          <input type="number" id="quick-item-qty" onkeydown="if(event.key==='Enter'){event.preventDefault();addQuickShoppingItem();}" value="1" step="0.5" min="0.1" class="w-16 px-2 py-2 border border-stone-200 rounded-xl text-xs font-bold text-center outline-none">
           <select id="quick-item-unit" class="px-2 py-2 border border-stone-200 rounded-xl text-xs bg-white font-semibold">
             <option value="pièce(s)">pièce(s)</option><option value="g">g</option><option value="kg">kg</option><option value="L">L</option><option value="pack(s)">pack(s)</option><option value="boîte(s)">boîte(s)</option><option value="sachet(s)">sachet(s)</option>
           </select>
@@ -354,6 +363,8 @@
       </div>
 
       <div id="relocate-alert-banner" class="hidden bg-purple-50 border-2 border-purple-300 rounded-2xl p-3 text-xs text-purple-950 flex flex-wrap items-center justify-between gap-2"></div>
+
+      <div id="shopping-undo-banner" class="hidden bg-stone-900 text-white rounded-2xl px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shadow-md"></div>
 
       <div id="stores-columns" class="grid grid-cols-1 lg:grid-cols-2 gap-6"></div>
 
@@ -385,13 +396,13 @@
           </div>
 
           <div class="flex flex-wrap gap-2 bg-orange-50/70 p-3 rounded-xl border border-orange-200">
-            <input type="text" id="new-rec-group-name" placeholder="Nom de la nouvelle liste (ex: Beauté, Entretien...)" class="flex-1 min-w-[200px] px-3 py-1.5 border border-orange-200 rounded-lg text-xs bg-white outline-none focus:border-orange-500">
+            <input type="text" id="new-rec-group-name" onkeydown="if(event.key==='Enter'){event.preventDefault();createRecurringGroup();}" placeholder="Nom de la nouvelle liste (ex: Beauté, Entretien...)" class="flex-1 min-w-[200px] px-3 py-1.5 border border-orange-200 rounded-lg text-xs bg-white outline-none focus:border-orange-500">
             <button onclick="createRecurringGroup()" class="bg-stone-800 text-white px-3.5 py-1.5 rounded-lg text-xs font-bold hover:bg-stone-700">+ Créer la liste</button>
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-12 gap-2 bg-stone-50 p-3 rounded-xl border border-stone-200">
             <select id="rec-target-group" class="col-span-2 sm:col-span-3 px-2 py-1.5 border border-stone-200 rounded-lg text-xs font-bold bg-white"></select>
-            <input type="text" id="rec-name" oninput="autoSelectRecAisle()" placeholder="Produit..." class="col-span-2 sm:col-span-3 px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs bg-white">
+            <input type="text" id="rec-name" oninput="autoSelectRecAisle()" onkeydown="if(event.key==='Enter'){event.preventDefault();addRecurringItem();}" placeholder="Produit..." class="col-span-2 sm:col-span-3 px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs bg-white">
             <input type="number" id="rec-qty" value="1" step="0.5" min="0.1" class="col-span-1 sm:col-span-1 px-1.5 py-1.5 border border-stone-200 rounded-lg text-xs font-bold text-center bg-white">
             <select id="rec-unit" class="col-span-1 sm:col-span-2 px-1.5 py-1.5 border border-stone-200 rounded-lg text-xs bg-white">
               <option value="pièce(s)">pièce(s)</option><option value="pack(s)">pack(s)</option><option value="flacon(s)">flacon(s)</option><option value="L">L</option><option value="kg">kg</option><option value="g">g</option><option value="boîte(s)">boîte(s)</option>
@@ -455,7 +466,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-2">
             <h3 class="text-base font-extrabold">🏪 Enseignes &amp; ordre des rayons</h3>
             <div class="flex gap-1.5">
-              <input type="text" id="new-store-name" placeholder="Nouvelle enseigne..." class="px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs outline-none focus:border-orange-500 w-44">
+              <input type="text" id="new-store-name" onkeydown="if(event.key==='Enter'){event.preventDefault();addStore();}" placeholder="Nouvelle enseigne..." class="px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs outline-none focus:border-orange-500 w-44">
               <button onclick="addStore()" class="bg-orange-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-orange-600">+ Enseigne</button>
             </div>
           </div>
@@ -539,6 +550,7 @@
             📦 Importer uniquement Stock / Rayons / Récurrents (.json)
             <input type="file" accept=".json" onchange="importSettingsAndStockOnly(event)" class="hidden">
           </label>
+          <div id="storage-usage-box" class="bg-stone-50 border border-stone-200 rounded-xl p-2.5 text-[11px] space-y-1.5"></div>
         </section>
       </div>
     </div>
@@ -636,7 +648,7 @@
           </div>
 
           <div class="flex gap-1.5 pt-0.5">
-            <input type="text" id="modal-quick-custom" placeholder="Ou ajout rapide libre (ex: Jambon de poulet)..." class="flex-1 px-3 py-1.5 border border-stone-200 rounded-xl text-xs outline-none">
+            <input type="text" id="modal-quick-custom" onkeydown="if(event.key==='Enter'){event.preventDefault();addCustomEntryToSlot();}" placeholder="Ou ajout rapide libre (ex: Jambon de poulet)..." class="flex-1 px-3 py-1.5 border border-stone-200 rounded-xl text-xs outline-none">
             <button onclick="addCustomEntryToSlot()" class="bg-orange-500 text-white px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-orange-600">+ Ajouter</button>
           </div>
         </div>
@@ -683,7 +695,7 @@
       <div id="price-modal-label" class="text-xs font-bold text-stone-700"></div>
       <p class="text-[10px] text-stone-400">Prix pour 1 kg (au poids), 1 L (liquides) ou 1 pièce/pack/boîte.</p>
       <div class="flex items-center gap-2">
-        <input type="number" id="price-modal-input" step="0.01" min="0" placeholder="Ex : 2.99" class="flex-1 px-3 py-2 border border-stone-300 rounded-xl text-sm font-black outline-none focus:border-emerald-500">
+        <input type="number" id="price-modal-input" onkeydown="if(event.key==='Enter'){event.preventDefault();savePriceModal();}" step="0.01" min="0" placeholder="Ex : 2.99" class="flex-1 px-3 py-2 border border-stone-300 rounded-xl text-sm font-black outline-none focus:border-emerald-500">
         <span class="text-sm font-black text-stone-500">€</span>
       </div>
       <div class="flex gap-2">
@@ -790,7 +802,7 @@
       <div class="p-3 border-t border-stone-100 bg-stone-50 space-y-2">
         <div class="flex gap-2 items-center">
           <input type="text" id="new-loc-icon" placeholder="🧺" maxlength="3" class="w-12 px-2 py-2 border border-stone-200 rounded-lg text-sm text-center outline-none focus:border-cyan-500">
-          <input type="text" id="new-loc-name" placeholder="Nouveau lieu (ex : Cellier, Garage...)" class="flex-1 px-2.5 py-2 border border-stone-200 rounded-lg text-xs outline-none focus:border-cyan-500">
+          <input type="text" id="new-loc-name" onkeydown="if(event.key==='Enter'){event.preventDefault();addLocFromModal();}" placeholder="Nouveau lieu (ex : Cellier, Garage...)" class="flex-1 px-2.5 py-2 border border-stone-200 rounded-lg text-xs outline-none focus:border-cyan-500">
           <button onclick="addLocFromModal()" class="bg-cyan-600 text-white px-3 py-2 rounded-lg text-xs font-bold hover:bg-cyan-700">+ Ajouter</button>
         </div>
         <div class="flex flex-wrap gap-1 items-center">

@@ -40,6 +40,7 @@ body {
 @media print {
   @page { size: A4 landscape; margin: 5mm; }
   .no-print { display: none !important; }
+  .no-print-btn { border: none !important; background: transparent !important; padding: 0 !important; margin: 0 !important; color: #000 !important; font-weight: 700 !important; }
   body { background-color: white !important; padding: 0 !important; margin: 0 !important; }
 
   body.printing-recipe #view-planning,
