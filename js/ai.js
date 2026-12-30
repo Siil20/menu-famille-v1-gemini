@@ -1,4 +1,4 @@
-// Menu Famille V1.1-harm-multimag-2026-12-29 — js/ai.js
+// Menu Famille V1.1-final-2026-12-30 — js/ai.js
 let _preferredModel = safeStorage.getItem("g1_geminiModel") || "";
 let _aiSortItems = null;
 let _aiSortAffShown = [];
@@ -457,7 +457,7 @@ function applyAiSort() {
   _aiSortStockShown.forEach((x, idx) => {
     if (!document.getElementById(`ai-stk-${idx}`)?.checked) return;
     const it = _aiSortItems[x.i];
-    if (it) { removedIds[it.id] = true; nStk++; }
+    if (it && !(it.checked && it.stockAdded)) { removedIds[it.id] = true; nStk++; }
   });
 
   _aiSortAffShown.forEach((a, idx) => {
@@ -481,6 +481,7 @@ function applyAiSort() {
     if (!document.getElementById(`ai-fus-${idx}`)?.checked) return;
     const a = _aiSortItems[f.keep], b = _aiSortItems[f.remove];
     if (!a || !b || removedIds[a.id] || removedIds[b.id]) return;
+    if ((a.checked && a.stockAdded) || (b.checked && b.stockAdded)) return;
     if (f.name) { a.name = f.name; a.normKey = normalizeIngredientKey(f.name); }
     if (f.qty != null) a.qty = parseFloat(f.qty) || a.qty;
     if (f.unit) a.unit = f.unit;
@@ -494,7 +495,7 @@ function applyAiSort() {
   if (nStk || nAff || nFus) {
     saveProductPrefs();
     let bulkInfo = null;
-    if (nAff && typeof reconcileAfterBulkStoreChange === "function") {
+    if ((nAff || nFus) && typeof reconcileAfterBulkStoreChange === "function") {
       bulkInfo = reconcileAfterBulkStoreChange("Tri IA");
     } else {
       saveShoppingList();

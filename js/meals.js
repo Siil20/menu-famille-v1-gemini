@@ -1,3 +1,4 @@
+// Menu Famille V1.1-final-2026-12-30 — js/meals.js
 let editModeId = null;
 let currentSort = "popular";
 let currentFilter = "Tous";
@@ -109,12 +110,14 @@ function cleanRecipeDirectionText(raw) {
 function parseIngredientLine(rawLine) {
   let txt = decodeHtmlEntitiesDeep(rawLine || "")
     .replace(/<[^>]*>/g, " ")
+    .replace(/[\u2018\u2019\u02BC`]/g, "'")
+    .replace(/\u00A0/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  txt = txt.replace(/^[☐☑✓•\-*]+\s*/, "").trim();
+  txt = txt.replace(/^[☐☑✓•\-*·]+\s*/, "").trim();
   if (!txt || /^(ingr[ée]dients?|pr[ée]paration|[ée]tapes?|notes?|nutrition)\s*:?$/i.test(txt)) return null;
 
-  const metricSlash = txt.match(/\/\s*(\d+(?:[.,]\d+)?\s*(?:kg|g|ml|cl|l)\b.+)$/i);
+  const metricSlash = txt.match(/\/\s*(\d+(?:[.,]\d+)?\s*(?:kg|g|ml|cl|l)(?![a-zà-ÿ]).+)$/i);
   if (metricSlash) txt = metricSlash[1].trim();
 
   const trailingMult = txt.match(/^(.+?)\s*[*×x]\s*(\d+(?:[.,]\d+)?)\s*$/i);
@@ -371,7 +374,9 @@ async function handleMealSubmit() {
     } else if (pendingMealPhotoRemoved) {
       const oldKey = targetMeal.photoKey || docKey;
       targetMeal.photoKey = "";
-      if (oldKey && mealPhotos[oldKey]) {
+      if (oldKey && typeof deleteMealPhoto === "function") {
+        await deleteMealPhoto(oldKey);
+      } else if (oldKey && mealPhotos[oldKey]) {
         delete mealPhotos[oldKey];
         try { safeStorage.setItem("g1_mealPhotos", JSON.stringify(mealPhotos)); } catch (e) {}
       }
@@ -458,6 +463,52 @@ function deleteMealFromList(id) {
   meals = meals.filter(m => String(m.id) !== String(id));
   saveMeals();
   renderAll();
+}
+
+async function duplicateMeal(id) {
+  const src = meals.find(m => String(m.id) === String(id));
+  if (!src) return;
+  const baseName = `${src.name} (copie)`;
+  let copyName = baseName;
+  let n = 2;
+  while (meals.some(m => normalizeTitleKey(m.name) === normalizeTitleKey(copyName))) {
+    copyName = `${src.name} (copie ${n++})`;
+  }
+  const newId = makeCleanMealId();
+  const newDocKey = safeDocId(`${normalizeTitleKey(copyName)}-${newId}`);
+  const copy = {
+    id: newId,
+    name: copyName,
+    course: src.course || "Plat principal",
+    type: src.type || "Divers",
+    app: src.app || "Classique",
+    source: "Perso",
+    count: 0,
+    servings: src.servings || 5,
+    ingredients: (src.ingredients || []).map(i => ({ ...i })),
+    portionUnit: src.portionUnit || null,
+    detailKey: "",
+    photoKey: ""
+  };
+
+  const detail = await fetchRecipeDetail(src);
+  if (detail) {
+    const detailCopy = JSON.parse(JSON.stringify(detail));
+    detailCopy.name = copyName;
+    copy.detailKey = newDocKey;
+    await saveRecipeDetail(newDocKey, detailCopy);
+  }
+  const photo = getMealPhoto(src);
+  if (photo) {
+    copy.photoKey = newDocKey;
+    await saveMealPhoto(newDocKey, photo);
+  }
+
+  meals.push(copy);
+  saveMeals();
+  renderAll();
+  await startEdit(copy.id);
+  notify(`📋 « ${src.name} » dupliqué — modifiez la copie puis enregistrez.`);
 }
 
 function resetMealsLibraryOnly() {
@@ -572,8 +623,9 @@ function renderMealList() {
             </div>
           </div>
         </div>
-        <div class="absolute top-2 right-2 flex flex-col gap-1" onclick="event.stopPropagation()">
+        <div class="absolute top-2 right-2 flex flex-col gap-0.5" onclick="event.stopPropagation()">
           <button onclick="startEdit('${meal.id}')" title="Modifier" class="p-1 text-stone-400 hover:text-orange-500"><i class="fas fa-edit text-xs"></i></button>
+          <button onclick="duplicateMeal('${meal.id}')" title="Dupliquer ce plat" class="p-1 text-stone-400 hover:text-sky-600"><i class="fas fa-copy text-xs"></i></button>
           <button onclick="deleteMealFromList('${meal.id}')" title="Supprimer" class="p-1 text-stone-300 hover:text-red-500"><i class="fas fa-times text-xs"></i></button>
         </div>
       </div>`;
@@ -857,16 +909,27 @@ function addActiveRecipeToShopping() {
   const meal = meals.find(m => String(m.id) === String(activeRecipeMealId));
   if (!meal || !(meal.ingredients || []).length) { notify("Aucun ingrédient dans cette recette."); return; }
   const ratio = activeRecipeServings / (meal.servings || 5);
-  const agg = {};
-  shoppingList.forEach(it => mergeOrAddShoppingItem(agg, it.name, it.qty, it.unit, (it.sources || [])[0] || "", { store: it.store, aisle: it.aisle }));
   const srcLabel = `${meal.name} (${isUnitMeal(meal) ? "×" + activeRecipeServings + " 🥧" : activeRecipeServings + "p"})`;
+  const agg = {};
   meal.ingredients.forEach(ing => {
     mergeOrAddShoppingItem(agg, ing.name, (ing.qty || 1) * ratio, ing.unit, srcLabel);
   });
-  shoppingList = finalizeQuantities(Object.values(agg));
-  saveShoppingList();
+  const addedItems = finalizeQuantities(Object.values(agg)).map(it => {
+    const clean = { ...it };
+    delete clean._prefSource;
+    delete clean._contribs;
+    return clean;
+  });
+  shoppingList.push(...addedItems);
+  let bulkInfo = null;
+  if (typeof reconcileAfterBulkStoreChange === "function") {
+    bulkInfo = reconcileAfterBulkStoreChange(`Recette « ${meal.name} »`);
+  } else {
+    saveShoppingList();
+  }
   renderShoppingList();
-  notify(`🛒 Ingrédients de « ${meal.name} » ajoutés aux courses.`);
+  const extra = bulkInfo && bulkInfo.issues ? ` • ${bulkInfo.issues} doublon(s)/point(s) à confirmer dans Harmoniser` : "";
+  notify(`🛒 ${addedItems.length} ingrédient(s) de « ${meal.name} » ajouté(s) aux courses${extra}.`);
 }
 
 function renderRecipeModalActions(meal) {
@@ -875,6 +938,7 @@ function renderRecipeModalActions(meal) {
   actionsEl.innerHTML = `
     <button onclick="toggleCookingMode()" class="px-3 py-1.5 rounded-xl border text-xs font-bold transition ${cookingModeActive ? "bg-amber-500 text-white border-amber-600 shadow-xs" : "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"}" title="Garde l'écran allumé pendant que vous cuisinez">${cookingModeActive ? "🔆 Écran allumé (ON)" : "🍳 Mode Cuisine"}</button>
     <button onclick="closeRecipeModal(); startEdit('${meal.id}')" class="px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-xs font-bold text-stone-700 hover:bg-stone-100"><i class="fas fa-pen mr-1"></i>Modifier</button>
+    <button onclick="closeRecipeModal(); duplicateMeal('${meal.id}')" title="Créer une variante à partir de ce plat" class="px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-xs font-bold text-stone-700 hover:bg-sky-50 hover:text-sky-700"><i class="fas fa-copy mr-1"></i>Dupliquer</button>
     <button onclick="addActiveRecipeToShopping()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"><i class="fas fa-cart-plus mr-1"></i>Courses</button>
     <button onclick="printRecipeModal()" class="px-3 py-1.5 rounded-xl bg-stone-800 text-white text-xs font-bold hover:bg-stone-700"><i class="fas fa-print mr-1"></i>Imprimer</button>
   `;

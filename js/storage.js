@@ -1,4 +1,4 @@
-// Menu Famille V1.1-harm-multimag-2026-12-29 — js/storage.js
+// Menu Famille V1.1-final-2026-12-30 — js/storage.js
 const _memoryStorage = {};
 const safeStorage = {
   getItem(key) {
@@ -8,7 +8,15 @@ const safeStorage = {
   setItem(key, val) {
     const str = String(val);
     _memoryStorage[key] = str;
-    try { window.localStorage.setItem(key, str); } catch (e) {}
+    try {
+      window.localStorage.setItem(key, str);
+    } catch (e) {
+      if (!window._quotaWarned && !/mealPhotos|recipeDetails|dailySnapshots/.test(key)) {
+        window._quotaWarned = true;
+        console.warn("Stockage local saturé :", key, e);
+        if (typeof notify === "function") notify("⚠️ Cache navigateur plein : vos données restent synchronisées sur Firebase.");
+      }
+    }
   },
   removeItem(key) {
     delete _memoryStorage[key];
@@ -179,6 +187,8 @@ let isApplyingRemoteUpdate = false;
 let cloudEverConnected = false;
 let pendingCloudPush = false;
 let lastLocalWrite = 0;
+let _syncTimer = null;
+const _syncClientId = "c_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now().toString(36);
 
 function markLocalWrite() { lastLocalWrite = Date.now(); }
 
@@ -256,6 +266,21 @@ async function saveMealPhoto(rawKey, dataUrl) {
         updatedAt: new Date().toISOString()
       });
     } catch (e) { console.warn("Upload photo impossible :", e); }
+  }
+}
+
+async function deleteMealPhoto(rawKey) {
+  if (!rawKey) return;
+  const docKey = safeDocId(rawKey);
+  if (mealPhotos[docKey]) {
+    delete mealPhotos[docKey];
+    try { safeStorage.setItem("g1_mealPhotos", JSON.stringify(mealPhotos)); } catch (e) {}
+  }
+  if (db && cloudEverConnected) {
+    const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
+    try {
+      await db.collection("families").doc(familyId).collection("photos").doc(docKey).delete();
+    } catch (e) { console.warn("Suppression photo cloud impossible :", e); }
   }
 }
 
@@ -377,7 +402,12 @@ function connectFirebase(cfg, familyId) {
         if (!snap.exists) { syncToCloud(); return; }
         const data = snap.data();
         if (!data) return;
-        if (Date.now() - lastLocalWrite < 4000) return;
+        if (snap.metadata && snap.metadata.hasPendingWrites) return;
+        if (data._lastClientId) {
+          if (data._lastClientId === _syncClientId && Date.now() - lastLocalWrite < 4000) return;
+        } else if (Date.now() - lastLocalWrite < 4000) {
+          return;
+        }
 
         isApplyingRemoteUpdate = true;
         try {
@@ -431,6 +461,7 @@ function connectFirebase(cfg, familyId) {
 
           if (typeof populateStoreSelects === "function") populateStoreSelects();
           if (typeof renderAll === "function") renderAll();
+          if (typeof renderStorageUsageBox === "function") renderStorageUsageBox();
         } finally {
           isApplyingRemoteUpdate = false;
         }
@@ -477,7 +508,8 @@ function disconnectFirebase() {
   updateSyncUI(false, "Déconnecté");
 }
 
-function syncToCloud() {
+function flushSyncToCloud() {
+  if (_syncTimer) { clearTimeout(_syncTimer); _syncTimer = null; }
   if (!db || isApplyingRemoteUpdate) return;
   if (!cloudEverConnected) { pendingCloudPush = true; return; }
   const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
@@ -487,6 +519,7 @@ function syncToCloud() {
     shoppingList, recurringGroups, shoppingHistory,
     productPrefs, manualQtyOverrides, itemPrices,
     stores, aislesConfig, stock, stockLocations, vacationMode, randomRules, aliasGroups, unitPrefs,
+    _lastClientId: _syncClientId,
     updatedAt: new Date().toISOString()
   };
   // Nettoyage des éventuels undefined + update() qui remplace intégralement chaque map racine
@@ -501,6 +534,25 @@ function syncToCloud() {
   }).catch(err => {
     console.error("Sync error:", err);
     if (typeof notify === "function") notify("⚠️ Synchro impossible : " + (err.code || err.message));
+  });
+}
+
+function syncToCloud(immediate = false) {
+  if (!db || isApplyingRemoteUpdate) return;
+  if (!cloudEverConnected) { pendingCloudPush = true; return; }
+  if (immediate) { flushSyncToCloud(); return; }
+  if (_syncTimer) clearTimeout(_syncTimer);
+  _syncTimer = setTimeout(flushSyncToCloud, 350);
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden" && _syncTimer) flushSyncToCloud();
+  });
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    if (_syncTimer) flushSyncToCloud();
   });
 }
 
@@ -519,6 +571,7 @@ function updateSyncUI(connected, info) {
     detail.className = "text-xs font-bold px-3 py-1 rounded-full bg-red-50 text-red-700";
     detail.textContent = `Mode local (${info})`;
   }
+  if (typeof renderStorageUsageBox === "function") renderStorageUsageBox();
 }
 
 function snapshotDaily() {
@@ -528,6 +581,7 @@ function snapshotDaily() {
     snaps[today] = { at: new Date().toISOString(), meals, weeksData, shoppingList, aislesConfig, stock, aliasGroups, unitPrefs };
     Object.keys(snaps).sort().reverse().slice(7).forEach(k => delete snaps[k]);
     safeStorage.setItem("g1_dailySnapshots", JSON.stringify(snaps));
+    if (typeof renderStorageUsageBox === "function") renderStorageUsageBox();
   } catch (e) {}
 }
 
@@ -632,4 +686,90 @@ function importSettingsAndStockOnly(e) {
     } catch (err) { alert("Fichier JSON invalide : " + err.message); }
   };
   r.readAsText(file);
+}
+
+
+// ==================== INDICATEUR CACHE LOCAL & NETTOYAGE MÉDIAS (V1.1) ====================
+function getLocalStorageUsageStats() {
+  const stats = { totalBytes: 0, photosBytes: 0, recipesBytes: 0, snapshotsBytes: 0, coreBytes: 0, available: true };
+  try {
+    const ls = window.localStorage;
+    for (let i = 0; i < ls.length; i++) {
+      const k = ls.key(i);
+      if (!k || !k.startsWith("g1_")) continue;
+      const v = ls.getItem(k) || "";
+      const bytes = (k.length + v.length) * 2;
+      stats.totalBytes += bytes;
+      if (k === "g1_mealPhotos") stats.photosBytes += bytes;
+      else if (k === "g1_recipeDetails") stats.recipesBytes += bytes;
+      else if (k === "g1_dailySnapshots") stats.snapshotsBytes += bytes;
+      else stats.coreBytes += bytes;
+    }
+  } catch (e) {
+    stats.available = false;
+  }
+  return stats;
+}
+
+function fmtStorageKo(bytes) {
+  const ko = Math.round((bytes || 0) / 1024);
+  if (ko >= 1024) return `${(ko / 1024).toFixed(2).replace(".", ",")} Mo`;
+  return `${ko} Ko`;
+}
+
+function renderStorageUsageBox() {
+  const el = document.getElementById("storage-usage-box");
+  if (!el) return;
+  const stats = getLocalStorageUsageStats();
+  if (!stats.available) {
+    el.innerHTML = '<div class="text-stone-400 italic">Mesure du cache local indisponible sur ce navigateur.</div>';
+    return;
+  }
+  const quotaBytes = 5 * 1024 * 1024;
+  const pct = Math.min(100, Math.round((stats.totalBytes / quotaBytes) * 100));
+  const barCol = pct >= 85 ? "bg-red-500" : (pct >= 60 ? "bg-amber-500" : "bg-emerald-500");
+  const mediaBytes = stats.photosBytes + stats.recipesBytes;
+
+  el.innerHTML = `
+    <div class="flex items-center justify-between gap-2">
+      <span class="font-extrabold text-stone-700">💾 Cache navigateur</span>
+      <span class="font-black ${pct >= 85 ? "text-red-600" : (pct >= 60 ? "text-amber-700" : "text-stone-600")}">${fmtStorageKo(stats.totalBytes)} / ~5 Mo (${pct}%)</span>
+    </div>
+    <div class="w-full h-1.5 bg-stone-200 rounded-full overflow-hidden">
+      <div class="h-full ${barCol} transition-all" style="width:${pct}%"></div>
+    </div>
+    <div class="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] text-stone-500">
+      <span>Photos : <strong>${fmtStorageKo(stats.photosBytes)}</strong></span>
+      <span>Fiches : <strong>${fmtStorageKo(stats.recipesBytes)}</strong></span>
+      <span>Snapshots : <strong>${fmtStorageKo(stats.snapshotsBytes)}</strong></span>
+      <span>Données : <strong>${fmtStorageKo(stats.coreBytes)}</strong></span>
+    </div>
+    ${mediaBytes > 0 ? `<button type="button" onclick="clearLocalMediaCache()" class="w-full mt-1 bg-white border border-stone-300 text-stone-700 px-2.5 py-1.5 rounded-lg text-[11px] font-bold hover:bg-stone-100">🧹 Vider le cache local photos/fiches (garde le cloud)</button>` : ""}`;
+}
+
+function clearLocalMediaCache() {
+  const msg = cloudEverConnected
+    ? "Vider le cache local des photos et fiches recettes sur cet appareil ?\n\nVos photos et fiches restent sauvegardées dans Firebase et se rechargeront à la demande."
+    : "⚠️ Vous n'êtes pas connecté à Firebase !\nVider le cache local supprimera définitivement les photos et fiches qui ne sont pas dans le cloud.\n\nContinuer quand même ?";
+  if (!confirm(msg)) return;
+  safeStorage.removeItem("g1_mealPhotos");
+  safeStorage.removeItem("g1_recipeDetails");
+  mealPhotos = {};
+  recipeDetails = {};
+  window._quotaWarned = false;
+  renderStorageUsageBox();
+  if (db && cloudEverConnected) {
+    const familyId = safeStorage.getItem("g1_fbFamilyId") || DEFAULT_FAMILY_ID;
+    loadPhotosFromCloud(familyId);
+  }
+  if (typeof renderMealList === "function") renderMealList();
+  notify("🧹 Cache local photos/fiches vidé (données et cloud intacts).");
+}
+
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => renderStorageUsageBox());
+  } else {
+    renderStorageUsageBox();
+  }
 }

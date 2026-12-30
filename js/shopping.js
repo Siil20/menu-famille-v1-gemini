@@ -1,4 +1,4 @@
-// Menu Famille V1.1-harm-multimag-2026-12-29 — js/shopping.js
+// Menu Famille V1.1-final-2026-12-30 — js/shopping.js
 let hideCheckedItems = false;
 let storeModeActive = false;
 let pendingReview = null;
@@ -8,6 +8,9 @@ let activePriceNormKey = null;
 let openStores = safeJsonParse("g1_openStores", {});
 let prefsSearch = "";
 let prefsStoreFilter = "all";
+let shoppingSearch = "";
+let _lastShoppingUndo = null;
+let _shoppingUndoTimer = null;
 
 const DEFAULT_PRICES_MAP = {};
 DEFAULT_PRICES_RAW.forEach(([k, v]) => {
@@ -667,8 +670,10 @@ function defaultConversionFactor(name, effKey, fromUnit, toUnit) {
   return null;
 }
 
-function getFactorForPair(review, effKey, name, fromUnit, toUnit) {
-  const ovs = review.multiChoices[effKey]?.factorOverrides || {};
+function getFactorForPair(review, effKey, name, fromUnit, toUnit, groupKey = "") {
+  const ovs = (groupKey && review.multiChoices[groupKey]?.factorOverrides)
+    || review.multiChoices[effKey]?.factorOverrides
+    || {};
   const pairKey = `${fromUnit}->${toUnit}`;
   if (ovs[pairKey] !== undefined && ovs[pairKey] > 0) return ovs[pairKey];
   const invKey = `${toUnit}->${fromUnit}`;
@@ -914,11 +919,17 @@ function generateShoppingList(scope, navigate = true, mode = "complete") {
     return;
   }
 
-  const rawItems = Object.values(agg).map((it, i) => ({
-    ...it,
-    _rawIdx: i,
-    _itemKey: buildLineUniqueKey(it.normKey, it.unit, it.store, it.variant, it.checked)
-  }));
+  const rawItems = Object.values(agg).map((it, i) => {
+    const safeStore = stores.includes(it.store) ? it.store : stores[0];
+    const safeAisle = safeStore === it.store ? it.aisle : bestAisleForStore(it.name, safeStore, it.aisle);
+    return {
+      ...it,
+      store: safeStore,
+      aisle: safeAisle,
+      _rawIdx: i,
+      _itemKey: buildLineUniqueKey(it.normKey, it.unit, safeStore, it.variant, it.checked)
+    };
+  });
 
   pendingReview = {
     scope,
@@ -1406,7 +1417,7 @@ function computeEffectiveReviewModel(review) {
       const convertedContribs = [];
 
       for (const gi of gItems) {
-        const f = getFactorForPair(review, effKey, baseName, gi.unit, targetU);
+        const f = getFactorForPair(review, effKey, baseName, gi.unit, targetU, gKey);
         if (f === null || !isFinite(f) || f <= 0) { ok = false; break; }
         total += gi.qty * f;
         (gi._contribs || []).forEach(c => {
@@ -1416,7 +1427,7 @@ function computeEffectiveReviewModel(review) {
           const spec = getEditableFactorSpec(effKey, baseName, gi.unit, targetU);
           if (spec && !usedSpecs.some(x => x.pairKey === spec.pairKey)) {
             const pParts = spec.pairKey.split("->");
-            const val = getFactorForPair(review, effKey, baseName, pParts[0], pParts[1]);
+            const val = getFactorForPair(review, effKey, baseName, pParts[0], pParts[1], gKey);
             usedSpecs.push({ ...spec, value: Math.round(val * 1000) / 1000 });
           }
         }
@@ -1515,11 +1526,15 @@ function computeEffectiveReviewModel(review) {
   const packDecisions = [];
   const skipPackAndRound = !!review.skipPacks;
 
+  const _seenLineKeys = {};
   const afterPackItems = intermediateItems.map((it, idx) => {
+    const baseLineKey = buildLineUniqueKey(it.normKey, it.unit, it.store, it.variant, it.checked);
+    _seenLineKeys[baseLineKey] = (_seenLineKeys[baseLineKey] || 0) + 1;
+    const uniqueLineKey = _seenLineKeys[baseLineKey] > 1 ? `${baseLineKey}__#${_seenLineKeys[baseLineKey]}` : baseLineKey;
     const out = {
       ...it,
       reviewId: idx,
-      _itemKey: buildLineUniqueKey(it.normKey, it.unit, it.store, it.variant, it.checked)
+      _itemKey: uniqueLineKey
     };
     const pref = (typeof unitPrefs === "object" && unitPrefs && unitPrefs[it.normKey]) ? unitPrefs[it.normKey] : {};
 
@@ -2189,7 +2204,7 @@ function renderGenReviewStep1(listEl) {
 function renderGenReviewStep2(listEl, model) {
   const {
     problemDecisions, multiStoreDecisions, nameDecisions,
-    exactDupDecisions, variantDecisions, multiDecisions,
+    exactDupDecisions, variantDecisions, multiDecisions, aisleDecisions,
     roundDecisions, packDecisions
   } = model;
   const parts = [];
@@ -2356,6 +2371,7 @@ function renderGenReview(preserveScroll = false) {
 
   const step = pendingReview.step || 1;
   const nIssues = totalHarmIssuesCount(model);
+  const nStep2 = nIssues + (model.roundDecisions ? model.roundDecisions.length : 0);
   const autoCount = pendingReview.rawItems.filter(it => it._prefSource === "auto").length;
 
   const complete = pendingReview.mode !== "replace";
@@ -2384,8 +2400,8 @@ function renderGenReview(preserveScroll = false) {
     s1.className = `py-1.5 px-2 rounded-xl text-[11px] font-extrabold border transition truncate ${step === 1 ? "border-orange-400 bg-orange-500 text-white" : "border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100"}`;
   }
   if (s2) {
-    s2.textContent = nIssues > 0 ? `2. Harmoniser (${nIssues})` : "2. Harmoniser ✓";
-    s2.className = `py-1.5 px-2 rounded-xl text-[11px] font-extrabold border transition truncate ${step === 2 ? "border-purple-400 bg-purple-600 text-white" : (nIssues > 0 ? "border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100" : "border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100")}`;
+    s2.textContent = nStep2 > 0 ? `2. Harmoniser (${nStep2})` : "2. Harmoniser ✓";
+    s2.className = `py-1.5 px-2 rounded-xl text-[11px] font-extrabold border transition truncate ${step === 2 ? "border-purple-400 bg-purple-600 text-white" : (nStep2 > 0 ? "border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100" : "border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100")}`;
   }
   if (s3) {
     s3.textContent = `3. Valider (${model.effectiveItems.length})`;
@@ -2404,7 +2420,7 @@ function renderGenReview(preserveScroll = false) {
   if (nextBtn) {
     nextBtn.classList.toggle("hidden", step === 3);
     nextBtn.textContent = step === 1
-      ? (nIssues > 0 ? `Suivant : Harmoniser (${nIssues}) →` : "Suivant : Harmoniser →")
+      ? (nStep2 > 0 ? `Suivant : Harmoniser (${nStep2}) →` : "Suivant : Harmoniser →")
       : "Suivant : Valider →";
   }
   if (applyBtn) applyBtn.classList.toggle("hidden", step !== 3);
@@ -2444,9 +2460,28 @@ function rerunGenReview(mode) {
   generateShoppingList(scope, navigate, mode);
 }
 
+function markHarmAckOnEffective(effectiveItems, sourceItems, sig) {
+  if (!sig || !Array.isArray(effectiveItems) || !Array.isArray(sourceItems) || !sourceItems.length) return;
+  const rawSet = new Set();
+  const idSet = new Set();
+  sourceItems.forEach(it => {
+    if (!it) return;
+    if (it._rawIdx !== undefined && it._rawIdx !== null) rawSet.add(it._rawIdx);
+    if (it.id !== undefined && it.id !== null) idSet.add(String(it.id));
+    if (Array.isArray(it._mergedIds)) it._mergedIds.forEach(mid => idSet.add(String(mid)));
+  });
+  effectiveItems.forEach(eff => {
+    const hit = (eff._rawIdx !== undefined && rawSet.has(eff._rawIdx))
+      || (eff.id !== undefined && idSet.has(String(eff.id)))
+      || (Array.isArray(eff._mergedIds) && eff._mergedIds.some(mid => idSet.has(String(mid))));
+    if (hit) eff.harmAck = [...new Set([...(eff.harmAck || []), sig])];
+  });
+}
+
 function applyRecipeFixesAndRenames(model, alsoRenameMeals, recordAcks = false) {
   let nAlias = 0, nMealEdit = 0, nStorePref = 0;
   if (!model) return { nAlias, nMealEdit, nStorePref };
+  const effItems = model.effectiveItems || [];
 
   (model.multiStoreDecisions || []).forEach(ms => {
     if (ms.mode !== "separate" && ms.remember && !ms.stockConflict) {
@@ -2454,14 +2489,14 @@ function applyRecipeFixesAndRenames(model, alsoRenameMeals, recordAcks = false) 
       rememberProductPref(ms.name, ms.mode, targetAisle, { deferSave: true, manual: true });
       nStorePref++;
     } else if (recordAcks && ms.mode === "separate") {
-      ms.items.forEach(it => { it.harmAck = [...new Set([...(it.harmAck || []), ms.sig])]; });
+      markHarmAckOnEffective(effItems, ms.items, ms.sig);
     }
   });
 
   (model.nameDecisions || []).forEach(nd => {
     if (nd.mode !== "merge" || !nd.canonical || nd.stockConflict) {
       if (recordAcks && nd.mode === "separate") {
-        nd.items.forEach(it => { it.harmAck = [...new Set([...(it.harmAck || []), nd.sig])]; });
+        markHarmAckOnEffective(effItems, nd.items, nd.sig);
       }
       return;
     }
@@ -2483,18 +2518,17 @@ function applyRecipeFixesAndRenames(model, alsoRenameMeals, recordAcks = false) 
   if (recordAcks) {
     (model.problemDecisions || []).forEach(pd => {
       if (pd.action === "keep") {
-        const match = model.effectiveItems.find(x => x._rawIdx === pd.rawIdx);
-        if (match) match.harmAck = [...new Set([...(match.harmAck || []), pd.sig])];
+        markHarmAckOnEffective(effItems, [{ _rawIdx: pd.rawIdx }], pd.sig);
       }
     });
     (model.exactDupDecisions || []).forEach(ed => {
-      if (ed.mode === "separate") ed.items.forEach(it => { it.harmAck = [...new Set([...(it.harmAck || []), ed.sig])]; });
+      if (ed.mode === "separate") markHarmAckOnEffective(effItems, ed.items, ed.sig);
     });
     (model.variantDecisions || []).forEach(vd => {
-      if (vd.mode === "separate") vd.items.forEach(it => { it.harmAck = [...new Set([...(it.harmAck || []), vd.sig])]; });
+      if (vd.mode === "separate") markHarmAckOnEffective(effItems, vd.items, vd.sig);
     });
     (model.multiDecisions || []).forEach(md => {
-      if (md.mode === "separate") md.items.forEach(it => { it.harmAck = [...new Set([...(it.harmAck || []), md.sig])]; });
+      if (md.mode === "separate") markHarmAckOnEffective(effItems, md.items, md.sig);
     });
   }
 
@@ -2915,7 +2949,10 @@ function toggleCheckItem(id) {
   } else if (!it.checked && it.stockAdded) {
     const deductUnit = it.stockAddedUnit || baseOf(it.qty, it.unit).unit;
     const deductQty = parseFloat(it.stockAddedQty) || baseOf(it.qty, it.unit).qty;
-    const idx = stock.findIndex(s => resolveAliasKey(s.normKey || s.name).key === itEffKey && s.unit === deductUnit);
+    let idx = it.variant
+      ? stock.findIndex(s => resolveAliasKey(s.normKey || s.name).key === itEffKey && s.unit === deductUnit && (s.variant || "") === it.variant)
+      : -1;
+    if (idx < 0) idx = stock.findIndex(s => resolveAliasKey(s.normKey || s.name).key === itEffKey && s.unit === deductUnit);
     if (idx >= 0) {
       stock[idx].qty = Math.round((stock[idx].qty - deductQty) * 10) / 10;
       if (stock[idx].qty <= 0) stock.splice(idx, 1);
@@ -3039,14 +3076,115 @@ function resetManualQtyOverride(id) {
   saveManualOverrides(); saveShoppingList(); renderShoppingList();
 }
 
+function pushShoppingUndo(label, snapshot) {
+  if (_shoppingUndoTimer) { clearTimeout(_shoppingUndoTimer); _shoppingUndoTimer = null; }
+  _lastShoppingUndo = { label, snapshot };
+  renderShoppingUndoBanner();
+  _shoppingUndoTimer = setTimeout(() => {
+    _lastShoppingUndo = null;
+    _shoppingUndoTimer = null;
+    renderShoppingUndoBanner();
+  }, 9000);
+}
+
+function renderShoppingUndoBanner() {
+  const el = document.getElementById("shopping-undo-banner");
+  if (!el) return;
+  if (!_lastShoppingUndo || storeModeActive) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  el.classList.remove("hidden");
+  el.innerHTML = `
+    <span class="font-bold truncate">${escH(_lastShoppingUndo.label)}</span>
+    <div class="flex items-center gap-1.5 shrink-0">
+      <button type="button" onclick="undoShoppingAction()" class="px-3 py-1 rounded-xl bg-orange-500 text-white text-xs font-extrabold hover:bg-orange-600">↩ Annuler</button>
+      <button type="button" onclick="dismissShoppingUndo()" class="w-7 h-7 rounded-lg bg-white/15 text-white font-bold hover:bg-white/25" title="Fermer">✕</button>
+    </div>`;
+}
+
+function undoShoppingAction() {
+  if (!_lastShoppingUndo) return;
+  if (_shoppingUndoTimer) { clearTimeout(_shoppingUndoTimer); _shoppingUndoTimer = null; }
+  shoppingList = _lastShoppingUndo.snapshot;
+  const lbl = _lastShoppingUndo.label;
+  _lastShoppingUndo = null;
+  saveShoppingList();
+  renderShoppingList();
+  renderShoppingUndoBanner();
+  notify(`↩ Annulé : ${lbl}`);
+}
+
+function dismissShoppingUndo() {
+  if (_shoppingUndoTimer) { clearTimeout(_shoppingUndoTimer); _shoppingUndoTimer = null; }
+  _lastShoppingUndo = null;
+  renderShoppingUndoBanner();
+}
+
+function setShoppingSearch(val) {
+  shoppingSearch = String(val || "");
+  renderShoppingList();
+}
+
+function clearShoppingSearch() {
+  shoppingSearch = "";
+  const inp = document.getElementById("shopping-search-input");
+  if (inp) inp.value = "";
+  renderShoppingList();
+}
+
+function moveStoreOrAisleItems(fromStore, toStore, aisleFilter = null) {
+  if (!fromStore || !toStore || fromStore === toStore || !stores.includes(toStore)) return;
+  const order = aislesConfig[fromStore] || [];
+  const targets = shoppingList.filter(it => {
+    if (it.checked || it.store !== fromStore) return false;
+    if (aisleFilter === null) return true;
+    const effAisle = order.includes(it.aisle) ? it.aisle : "Autres";
+    return effAisle === aisleFilter;
+  });
+  if (!targets.length) {
+    notify("Aucun article non coché à déplacer.");
+    return;
+  }
+  const scopeTxt = aisleFilter ? `le rayon « ${aisleFilter} » de ${fromStore}` : `tous les articles non cochés de ${fromStore}`;
+  const preview = targets.slice(0, 8).map(it => `• ${it.name} (${fmtReviewQty(it.qty, it.unit)})`).join("\n");
+  const more = targets.length > 8 ? `\n… et ${targets.length - 8} autre(s).` : "";
+  if (!confirm(`Déplacer ${targets.length} article(s) (${scopeTxt}) vers ${toStore} ?\n(Vos habitudes permanentes restent intactes et aucun doublon ne sera fusionné sans confirmation.)\n\n${preview}${more}`)) return;
+
+  const snapshot = JSON.parse(JSON.stringify(shoppingList));
+  targets.forEach(it => {
+    it.store = toStore;
+    it.aisle = bestAisleForStore(it.name, toStore, it.aisle);
+    delete it.harmAck;
+  });
+  const reason = aisleFilter ? `Déplacement « ${aisleFilter} » → ${toStore}` : `Déplacement ${fromStore} → ${toStore}`;
+  const info = reconcileAfterBulkStoreChange(reason);
+  pushShoppingUndo(`⇄ ${targets.length} article(s) déplacé(s) vers ${toStore}`, snapshot);
+  renderShoppingList();
+  notify(info && info.issues > 0
+    ? `⇄ ${targets.length} article(s) déplacé(s) vers ${toStore} — ${info.issues} point(s) à confirmer dans Harmoniser.`
+    : `⇄ ${targets.length} article(s) déplacé(s) vers ${toStore}.`);
+}
+
 function deleteShoppingItem(id) {
+  const it = shoppingList.find(x => String(x.id) === String(id));
+  if (!it) return;
+  const snapshot = JSON.parse(JSON.stringify(shoppingList));
   shoppingList = shoppingList.filter(x => String(x.id) !== String(id));
-  saveShoppingList(); renderShoppingList();
+  saveShoppingList();
+  pushShoppingUndo(`🗑 « ${it.name} » (${fmtReviewQty(it.qty, it.unit)}) supprimé`, snapshot);
+  renderShoppingList();
 }
 
 function clearCheckedItems() {
+  const count = shoppingList.filter(x => x.checked).length;
+  if (!count) { notify("Aucun article coché à purger."); return; }
+  const snapshot = JSON.parse(JSON.stringify(shoppingList));
   shoppingList = shoppingList.filter(x => !x.checked);
-  saveShoppingList(); renderShoppingList();
+  saveShoppingList();
+  pushShoppingUndo(`✓ ${count} article(s) coché(s) purgé(s)`, snapshot);
+  renderShoppingList();
 }
 
 function toggleHideChecked() {
@@ -3097,6 +3235,7 @@ function toggleStoreOpen(store) {
 
 function renderShoppingList() {
   renderStoreModeBar();
+  renderShoppingUndoBanner();
 
   const totalChecked = shoppingList.filter(i => i.checked).length;
   const btnToggle = document.getElementById("btn-toggle-checked");
@@ -3109,20 +3248,41 @@ function renderShoppingList() {
       : "bg-stone-100 text-stone-800 px-3 py-2 rounded-xl text-xs font-bold border border-stone-300 hover:bg-stone-200";
   }
 
+  const activeQuery = !storeModeActive ? shoppingSearch.trim() : "";
+  const searchClearBtn = document.getElementById("shopping-search-clear");
+  const searchCountEl = document.getElementById("shopping-search-count");
+  if (searchClearBtn) searchClearBtn.classList.toggle("hidden", !activeQuery);
+
+  const matchesShoppingFilter = it => !activeQuery || matchesSearchQuery(activeQuery, it.name, it.aisle, it.store, it.variant || "", (it.sources || []).join(" "));
+  if (searchCountEl) {
+    if (activeQuery) {
+      const hitCount = shoppingList.filter(matchesShoppingFilter).length;
+      searchCountEl.textContent = `${hitCount} / ${shoppingList.length}`;
+      searchCountEl.classList.remove("hidden");
+    } else {
+      searchCountEl.classList.add("hidden");
+    }
+  }
+
   const columnsEl = document.getElementById("stores-columns");
   if (!columnsEl) return;
 
-  // En Mode Magasin, on masque les magasins vides pour éviter de scroller inutilement
+  const fallbackStore = stores[0] || "Lidl";
+  const storeOfItem = it => stores.includes(it.store) ? it.store : fallbackStore;
+
   const visibleStores = storeModeActive
-    ? stores.filter(s => shoppingList.some(i => i.store === s))
+    ? stores.filter(s => shoppingList.some(i => storeOfItem(i) === s))
     : stores;
   const storesToRender = visibleStores.length ? visibleStores : stores;
 
   columnsEl.innerHTML = storesToRender.map(store => {
     const st = storeStyle(store);
-    const allStoreItems = shoppingList.filter(i => i.store === store);
-    const items = hideCheckedItems ? allStoreItems.filter(i => !i.checked) : allStoreItems;
-    const badgeTxt = `${allStoreItems.filter(i => !i.checked).length} / ${allStoreItems.length}`;
+    const otherStores = stores.filter(s => s !== store);
+    const allStoreItems = shoppingList.filter(i => storeOfItem(i) === store);
+    const uncheckedCountStore = allStoreItems.filter(i => !i.checked).length;
+    const filteredStoreItems = allStoreItems.filter(matchesShoppingFilter);
+    const items = hideCheckedItems ? filteredStoreItems.filter(i => !i.checked) : filteredStoreItems;
+    const badgeTxt = `${uncheckedCountStore} / ${allStoreItems.length}`;
     const order = aislesConfig[store] || [];
     const grouped = {};
     items.forEach(it => {
@@ -3131,17 +3291,34 @@ function renderShoppingList() {
     });
     const sortedAisles = [...order, ...(order.includes("Autres") ? [] : ["Autres"])].filter(a => grouped[a] && grouped[a].length);
 
+    const storeMoveCtrl = (!storeModeActive && otherStores.length && uncheckedCountStore > 0)
+      ? (otherStores.length === 1
+        ? `<button type="button" onclick="event.stopPropagation();moveStoreOrAisleItems('${escA(store)}', '${escA(otherStores[0])}')" title="Déplacer tous les articles non cochés de ${escH(store)} vers ${escH(otherStores[0])}" class="text-[10px] font-extrabold bg-white/85 hover:bg-white text-stone-700 px-2 py-0.5 rounded-lg shrink-0">⇄ ${escH(otherStores[0])}</button>`
+        : `<select onclick="event.stopPropagation()" onchange="if(this.value){moveStoreOrAisleItems('${escA(store)}', this.value);this.value='';}" title="Déplacer tous les articles non cochés de ${escH(store)}" class="text-[10px] font-extrabold bg-white/85 text-stone-700 rounded-lg px-1.5 py-0.5 shrink-0"><option value="">⇄ Tout…</option>${otherStores.map(os => `<option value="${escH(os)}">→ ${escH(os)}</option>`).join("")}</select>`)
+      : "";
+
+    const emptyMsg = activeQuery && allStoreItems.length
+      ? `Aucun résultat pour « ${escH(activeQuery)} » chez ${escH(store)}.`
+      : (allStoreItems.length ? "Tous les articles sont cochés 🎉" : `Aucun ingrédient prévu chez ${escH(store)}.`);
+
     const body = !items.length
-      ? `<p class="text-xs text-stone-400 italic text-center py-6">${allStoreItems.length ? "Tous les articles sont cochés 🎉" : `Aucun ingrédient prévu chez ${escH(store)}.`}</p>`
-      : sortedAisles.map((aisle, idx) => `
+      ? `<p class="text-xs text-stone-400 italic text-center py-6">${emptyMsg}</p>`
+      : sortedAisles.map((aisle, idx) => {
+        const aisleUnchecked = grouped[aisle].filter(x => !x.checked).length;
+        const aisleMoveCtrl = (!storeModeActive && otherStores.length && aisleUnchecked > 0)
+          ? (otherStores.length === 1
+            ? `<button type="button" onclick="moveStoreOrAisleItems('${escA(store)}', '${escA(otherStores[0])}', '${escA(aisle)}')" title="Déplacer tout ce rayon (${aisleUnchecked} art.) vers ${escH(otherStores[0])}" class="ml-auto text-[10px] font-bold normal-case tracking-normal px-2 py-0.5 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-600 hover:text-orange-800 shrink-0">⇄ ${escH(otherStores[0])}</button>`
+            : `<select onchange="if(this.value){moveStoreOrAisleItems('${escA(store)}', this.value, '${escA(aisle)}');this.value='';}" title="Déplacer tout ce rayon vers une autre enseigne" class="ml-auto text-[10px] font-bold normal-case tracking-normal bg-stone-100 border border-stone-200 rounded-lg px-1.5 py-0.5 text-stone-600 shrink-0"><option value="">⇄ Rayon…</option>${otherStores.map(os => `<option value="${escH(os)}">→ ${escH(os)}</option>`).join("")}</select>`)
+          : "";
+        return `
         <div class="${storeModeActive ? "space-y-2" : "space-y-1.5"}">
           <div class="${storeModeActive ? "text-xs py-1 bg-stone-100 px-2.5 rounded-lg" : "text-[11px] pb-1 border-b border-stone-100"} font-black uppercase tracking-wider text-stone-600 flex items-center gap-1.5">
-            <span class="bg-stone-800 text-white w-5 h-5 rounded-full inline-flex items-center justify-center text-[10px]">${idx + 1}</span>
-            ${escH(aisle)}
+            <span class="bg-stone-800 text-white w-5 h-5 rounded-full inline-flex items-center justify-center text-[10px] shrink-0">${idx + 1}</span>
+            <span class="truncate">${escH(aisle)}</span>
+            ${aisleMoveCtrl}
           </div>
           ${grouped[aisle].map(it => {
             if (storeModeActive) {
-              // Rendu ultra-épuré, aéré et cliquable d'une main pour les allées du magasin
               return `
                 <label class="flex items-center gap-3.5 p-3.5 rounded-2xl border-2 cursor-pointer transition select-none ${it.checked ? "bg-emerald-50/60 border-emerald-200 opacity-50" : "bg-white border-stone-200 active:scale-[0.99] shadow-2xs"}">
                   <input type="checkbox" ${it.checked ? "checked" : ""} onchange="toggleCheckItem('${it.id}')" class="w-6 h-6 accent-emerald-600 rounded-lg shrink-0">
@@ -3185,17 +3362,21 @@ function renderShoppingList() {
               ${it.sources && it.sources.length ? `<div class="text-[10px] text-stone-400 pl-6 break-words">${escH(it.sources.join(" • "))}</div>` : ""}
             </div>`;
           }).join("")}
-        </div>`).join("");
+        </div>`;
+      }).join("");
 
     return `
       <section class="bg-white rounded-2xl border-2 ${st.border} shadow-xs overflow-hidden">
-        <div onclick="toggleStoreOpen('${escA(store)}')" class="${st.head} px-4 py-3 flex items-center justify-between cursor-pointer select-none">
+        <div onclick="toggleStoreOpen('${escA(store)}')" class="${st.head} px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none">
           <div class="flex items-center gap-2 min-w-0">
             <span class="${st.badge} font-black px-2 py-0.5 rounded text-xs uppercase">${escH(store)}</span>
             <h3 class="font-extrabold text-base truncate">Liste ${escH(store)}</h3>
             <span class="text-sm opacity-70 shrink-0">${storeIsOpen(store) ? "▴" : "▾"}</span>
           </div>
-          <span class="text-xs font-black bg-white/80 text-stone-800 px-2.5 py-0.5 rounded-full shrink-0">${badgeTxt}</span>
+          <div class="flex items-center gap-1.5 shrink-0">
+            ${storeMoveCtrl}
+            <span class="text-xs font-black bg-white/80 text-stone-800 px-2.5 py-0.5 rounded-full shrink-0">${badgeTxt}</span>
+          </div>
         </div>
         ${storeIsOpen(store) ? `<div class="p-3 sm:p-4 space-y-4">${body}</div>` : ""}
       </section>`;
@@ -3204,8 +3385,13 @@ function renderShoppingList() {
   renderListTotals();
   renderStockMini();
   if (typeof renderAliasStatus === "function") renderAliasStatus();
-  if (typeof updateHarmonizeListBadge === "function") updateHarmonizeListBadge();
-  if (typeof renderRelocateAlertBanner === "function") renderRelocateAlertBanner();
+  if (!storeModeActive) {
+    const _issuesCnt = typeof countShoppingListIssues === "function" ? countShoppingListIssues(true) : 0;
+    if (typeof updateHarmonizeListBadge === "function") updateHarmonizeListBadge(_issuesCnt);
+    if (typeof renderRelocateAlertBanner === "function") renderRelocateAlertBanner(_issuesCnt);
+  } else {
+    document.getElementById("relocate-alert-banner")?.classList.add("hidden");
+  }
   updateBadges();
 }
 
@@ -4152,10 +4338,10 @@ function countShoppingListIssues(respectAck = true) {
   }
 }
 
-function updateHarmonizeListBadge() {
+function updateHarmonizeListBadge(knownCount = null) {
   const badge = document.getElementById("harmonize-list-badge");
   const tabCnt = document.getElementById("harm-tab-list-count");
-  const n = countShoppingListIssues(true);
+  const n = typeof knownCount === "number" ? knownCount : countShoppingListIssues(true);
   if (tabCnt) tabCnt.textContent = n;
   if (!badge) return;
   if (n > 0) {
@@ -4166,12 +4352,17 @@ function updateHarmonizeListBadge() {
   }
 }
 
-function renderRelocateAlertBanner() {
+function renderRelocateAlertBanner(knownCount = null) {
   const el = document.getElementById("relocate-alert-banner");
   if (!el) return;
-  const n = countShoppingListIssues(true);
-  if (!_pendingRelocateAlert || n <= 0) {
-    if (n <= 0) _pendingRelocateAlert = null;
+  if (!_pendingRelocateAlert) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  const n = typeof knownCount === "number" ? knownCount : countShoppingListIssues(true);
+  if (n <= 0) {
+    _pendingRelocateAlert = null;
     el.classList.add("hidden");
     el.innerHTML = "";
     return;
@@ -4198,8 +4389,8 @@ function reconcileAfterBulkStoreChange(reasonLabel = "Mise à jour") {
   const issues = countShoppingListIssues(true);
   if (issues > 0) _pendingRelocateAlert = { reason: reasonLabel, count: issues };
   else _pendingRelocateAlert = null;
-  updateHarmonizeListBadge();
-  renderRelocateAlertBanner();
+  updateHarmonizeListBadge(issues);
+  renderRelocateAlertBanner(issues);
   return { issues, merged: 0 };
 }
 
@@ -4348,11 +4539,16 @@ function renderHarmonizeListMode(preserveScroll = false) {
   _harmListState._lastModel = model;
 
   const totalCount = totalHarmIssuesCount(model);
-  const allUnacked = !_harmListState.focusNormKeys ? countShoppingListIssues(false) : totalCount;
-  const ackedCount = Math.max(0, allUnacked - countShoppingListIssues(true));
+  const unackedGlobal = (!_harmListState.focusNormKeys && _harmListState.respectAck)
+    ? totalCount
+    : countShoppingListIssues(true);
+  const allUnacked = !_harmListState.focusNormKeys
+    ? (_harmListState.respectAck ? countShoppingListIssues(false) : totalCount)
+    : totalCount;
+  const ackedCount = Math.max(0, allUnacked - unackedGlobal);
 
   const tabCnt = document.getElementById("harm-tab-list-count");
-  if (tabCnt) tabCnt.textContent = countShoppingListIssues(true);
+  if (tabCnt) tabCnt.textContent = unackedGlobal;
 
   const headerParts = [];
   if (_harmListState.revertSnapshot) {
@@ -4765,7 +4961,24 @@ function clearAliasGroups() {
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", () => {
     if (typeof renderAliasStatus === "function") renderAliasStatus();
-    if (typeof updateHarmonizeListBadge === "function") updateHarmonizeListBadge();
-    if (typeof renderRelocateAlertBanner === "function") renderRelocateAlertBanner();
+    const _initIssues = typeof countShoppingListIssues === "function" ? countShoppingListIssues(true) : 0;
+    if (typeof updateHarmonizeListBadge === "function") updateHarmonizeListBadge(_initIssues);
+    if (typeof renderRelocateAlertBanner === "function") renderRelocateAlertBanner(_initIssues);
   });
 }
+
+// Fermeture propre des modales à la touche Échap sur PC
+document.addEventListener("keydown", ev => {
+  if (ev.key !== "Escape") return;
+  const isOpen = id => { const el = document.getElementById(id); return el && !el.classList.contains("hidden"); };
+  if (isOpen("price-modal")) { closePriceModal(); return; }
+  if (isOpen("variant-modal")) { closeVariantModal(); return; }
+  if (isOpen("dish-remove-modal")) { closeDishRemoveModal(false); return; }
+  if (isOpen("harmonize-modal")) { cancelHarmonizeModal(); return; }
+  if (isOpen("gen-review-modal")) { cancelGenReview(); return; }
+  if (isOpen("ai-sort-modal") && typeof closeAiSortModal === "function") { closeAiSortModal(); return; }
+  if (isOpen("receipt-modal") && typeof closeReceiptModal === "function") { closeReceiptModal(); return; }
+  if (isOpen("loc-modal") && typeof closeLocModal === "function") { closeLocModal(); return; }
+  if (isOpen("recipe-modal") && typeof closeRecipeModal === "function") { closeRecipeModal(); return; }
+  if (isOpen("slot-modal") && typeof closeSlotModal === "function") { closeSlotModal(); return; }
+});

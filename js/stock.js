@@ -1,3 +1,4 @@
+// Menu Famille V1.1-final-2026-12-30 — js/stock.js
 let stockLocFilter = "all";
 let stockSearch = "";
 let stockSort = safeStorage.getItem("g1_stockSort") || "alpha";
@@ -538,14 +539,14 @@ function renderStockPage() {
       ${urgent.length ? `<div class="bg-red-50 border border-red-200 rounded-xl p-2.5 text-[11px] text-red-800 font-bold">⚠ ${urgent.length} produit(s) à surveiller : ${urgent.slice(0, 6).map(s => `${escH(s.name)} (${expiryState(s) === "expired" ? "périmé" : daysUntil(s.exp) + " j"})`).join(", ")}${urgent.length > 6 ? "…" : ""}</div>` : ""}
 
       <div id="stock-page-add-row" class="${stockAddRowOpen ? "" : "hidden"} flex flex-wrap gap-2 items-center bg-cyan-50/60 border border-cyan-200 rounded-xl p-2.5">
-        <input type="text" id="stock-page-add-name" placeholder="Produit (ex : Lait, Steaks hachés...)" class="flex-1 min-w-[140px] px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs outline-none focus:border-cyan-500 bg-white">
+        <input type="text" id="stock-page-add-name" onkeydown="if(event.key==='Enter'){event.preventDefault();addStockManualPage();}" placeholder="Produit (ex : Lait, Steaks hachés...)" class="flex-1 min-w-[140px] px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs outline-none focus:border-cyan-500 bg-white">
         <input type="number" id="stock-page-add-count" value="1" step="0.1" min="0" class="w-14 px-2 py-1.5 border border-stone-200 rounded-lg text-xs font-bold text-center outline-none bg-white">
         <select id="stock-page-add-word" class="px-2 py-1.5 border border-stone-200 rounded-lg text-xs bg-white">${PACK_WORDS.map(w => `<option value="${escH(w)}">${escH(w)}</option>`).join("")}</select>
         <span class="text-xs font-bold text-stone-400">×</span>
         <input type="number" id="stock-page-add-size" placeholder="taille" step="0.1" min="0" class="w-16 px-2 py-1.5 border border-stone-200 rounded-lg text-xs font-bold text-center outline-none bg-white">
         <select id="stock-page-add-sizeunit" class="px-1.5 py-1.5 border border-stone-200 rounded-lg text-xs bg-white">${["g", "kg", "ml", "cl", "L"].map(u => `<option value="${u}">${u}</option>`).join("")}</select>
         <select id="stock-page-add-loc" class="px-2 py-1.5 border border-stone-200 rounded-lg text-xs bg-white">${stockLocations.map(l => `<option value="${escH(l.id)}">${l.icon} ${escH(l.label)}</option>`).join("")}</select>
-        <input type="text" id="stock-page-add-note" placeholder="Note (ex : Mutti, 2 pers.)" class="w-36 px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs outline-none focus:border-cyan-500 bg-white">
+        <input type="text" id="stock-page-add-note" onkeydown="if(event.key==='Enter'){event.preventDefault();addStockManualPage();}" placeholder="Note (ex : Mutti, 2 pers.)" class="w-36 px-2.5 py-1.5 border border-stone-200 rounded-lg text-xs outline-none focus:border-cyan-500 bg-white">
         <label class="text-[10px] font-bold text-stone-500">DLC <input type="date" id="stock-page-add-exp" class="px-2 py-1.5 border border-stone-200 rounded-lg text-xs bg-white"></label>
         <button onclick="addStockManualPage()" class="bg-cyan-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-cyan-700">+ Stock</button>
       </div>

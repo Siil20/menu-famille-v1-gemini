@@ -1,3 +1,4 @@
+// Menu Famille V1.1-final-2026-12-30 — js/planning.js
 let draggedSlotRef = null;
 let mobileDayIndex = 0;
 let _mobileUserNavigated = false;
@@ -69,10 +70,14 @@ function formatDateShort(iso) {
 }
 
 // ==================== RAPPROCHEMENT SOUPLE STOCK ↔ INGRÉDIENTS (PARTAGÉ DLC & CUISSON) ====================
+function effKeyOf(val) {
+  return typeof resolveAliasKey === "function" ? resolveAliasKey(val).key : normalizeIngredientKey(val);
+}
+
 function stockMatchesIngredientSoft(stockItem, ingName) {
   if (!stockItem || !ingName) return false;
-  const nk = normalizeIngredientKey(ingName);
-  if (stockItem.normKey === nk) return true;
+  const nk = effKeyOf(ingName);
+  if (effKeyOf(stockItem.normKey || stockItem.name) === nk) return true;
   const itemTokens = looseIngredientTokens(ingName);
   const sTokens = looseIngredientTokens(stockItem.name);
   if (!itemTokens.length || !sTokens.length) return false;
@@ -99,8 +104,9 @@ function getUrgentStockItems(maxDays = 4) {
 }
 
 function findCookStockMatches(ingName, normKey, baseUnit) {
+  const effNk = effKeyOf(normKey || ingName);
   const exactItems = stock
-    .filter(s => s.normKey === normKey && s.unit === baseUnit)
+    .filter(s => effKeyOf(s.normKey || s.name) === effNk && s.unit === baseUnit)
     .sort((a, b) => (a.exp || "9999-12-31").localeCompare(b.exp || "9999-12-31"));
   const exactTotal = Math.round(exactItems.reduce((t, s) => t + (parseFloat(s.qty) || 0), 0) * 10) / 10;
   const exactIds = new Set(exactItems.map(s => String(s.id)));
@@ -1324,8 +1330,9 @@ function applyCookDeduction() {
     } else {
       const b = baseOf(used, r.unit);
       let remain = b.qty;
+      const effNk = effKeyOf(r.normKey || r.name);
       const cands = stock
-        .filter(s => s.normKey === r.normKey && s.unit === b.unit)
+        .filter(s => effKeyOf(s.normKey || s.name) === effNk && s.unit === b.unit)
         .sort((a, b2) => (a.exp || "9999-12-31").localeCompare(b2.exp || "9999-12-31"));
       if (!cands.length) return;
       touched++;
@@ -1413,7 +1420,7 @@ function addRestesToSlot(mealId, refVal) {
   meal.count = (meal.count || 0) + 1;
   meal.lastMade = Date.now();
   const arr = [...getEntries(wk, sk)];
-  arr.push({ id: meal.id, name: meal.name, type: meal.type || "Divers", app: meal.app || "Classique", source: meal.source || "Perso", guests: isUnitMeal(meal) ? 1 : defaultGuests, cooked: false });
+  arr.push({ id: meal.id, name: meal.name, type: meal.type || "Divers", app: meal.app || "Classique", source: meal.source || "Perso", guests: isUnitMeal(meal) ? 1 : defaultGuests, cooked: false, uid: Date.now() + "-" + Math.random().toString(36).slice(2) });
   setEntries(wk, sk, arr);
   saveMeals(); saveWeeks(); renderPlanning(); renderMobileDay(); renderRestesPanel();
   notify(`♻️ « ${meal.name} » ajouté au planning.`);
