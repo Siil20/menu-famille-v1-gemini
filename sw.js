@@ -1,4 +1,4 @@
-const CACHE = 'menu-famille-gemini-v3';
+const CACHE = 'menu-famille-gemini-v4';
 const ASSETS = [
   './',
   './index.html',

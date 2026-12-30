@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- Menu Famille V1.1-final-2026-12-30 -->
+<!-- Menu Famille V1.1-final-2026-12-30b -->
 <html lang="fr">
 <head>
   <meta charset="UTF-8">
@@ -311,7 +311,7 @@
             <button onclick="generateShoppingList('w2', false)" class="bg-emerald-600 text-white px-3 py-2 rounded-xl text-xs font-bold hover:bg-emerald-700"><i class="fas fa-sync-alt mr-1"></i> Générer S2</button>
             <button onclick="generateShoppingList('all', false)" class="bg-stone-800 text-white px-3 py-2 rounded-xl text-xs font-bold hover:bg-stone-700"><i class="fas fa-layer-group mr-1"></i> S1 + S2</button>
             <button onclick="togglePasteBox()" class="bg-purple-50 text-purple-700 border border-purple-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-purple-100"><i class="fas fa-paste mr-1"></i> Coller liste</button>
-            <button onclick="runAiSort()" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-indigo-100"><i class="fas fa-wand-magic-sparkles mr-1"></i> Tri &amp; propositions IA</button>
+            <button onclick="runAiSort()" title="Gemini IA : compare la liste à ton stock (même avec noms/unités différents) et propose des rangements" class="bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-indigo-100"><i class="fas fa-wand-magic-sparkles mr-1"></i> Tri &amp; propositions IA</button>
             <button onclick="openReceiptModal()" class="bg-fuchsia-600 text-white px-3 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-700 shadow-xs"><i class="fas fa-receipt mr-1"></i> Scanner ticket</button>
             <button onclick="openHarmonizeModal('list')" id="btn-harmonize-list" title="Repérer doublons, conflits multi-magasins, noms proches, unités mixtes et anomalies dans la liste actuelle" class="bg-purple-50 text-purple-700 border border-purple-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-purple-100"><i class="fas fa-object-group mr-1"></i> Harmoniser<span id="harmonize-list-badge" class="hidden ml-1 bg-purple-600 text-white px-1.5 py-0.2 rounded-full text-[10px]">0</span></button>
             <button onclick="openPrefsFromCourses()" class="bg-stone-100 text-stone-600 border border-stone-200 px-3 py-2 rounded-xl text-xs font-bold hover:bg-stone-200"><i class="fas fa-tags mr-1"></i> Affectations</button>
@@ -430,39 +430,63 @@
     </div>
 
     <!-- ==================== VUE 6 : RÉGLAGES ==================== -->
-    <div id="view-settings" class="hidden space-y-6 no-print">
-      <!-- Firebase (config masquée par défaut) -->
-      <section class="bg-white p-5 rounded-2xl border-2 border-orange-200 shadow-xs space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-cloud text-orange-500 mr-2"></i> Synchronisation Famille (Firebase)</h3>
-            <p class="text-xs text-stone-500">Connectez-vous avec Google pour synchroniser toute la famille en direct (données, fiches recettes et photos).</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <span id="fb-status-detail" class="text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-600">Non connecté</span>
-            <button type="button" onclick="toggleConfigBox('fb-config-box', this)" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-stone-100 text-stone-700 hover:bg-stone-200 border border-stone-200">⚙️ Modifier</button>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap gap-2">
-          <button onclick="signInGoogle()" class="bg-red-500 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-red-600"><i class="fab fa-google mr-1"></i> Connexion Google</button>
-          <button onclick="disconnectFirebase()" class="px-4 py-2 bg-stone-100 text-stone-600 rounded-xl text-xs font-bold hover:bg-stone-200">Déconnecter</button>
-        </div>
-
-        <div id="fb-config-box" class="hidden pt-3 border-t border-orange-100 grid grid-cols-1 md:grid-cols-3 gap-3">
-          <textarea id="fb-config-input" rows="4" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}' class="md:col-span-2 p-2.5 border border-stone-200 rounded-xl text-xs font-mono bg-stone-50 outline-none focus:border-orange-500"></textarea>
-          <div class="space-y-2 flex flex-col justify-between">
+    <div id="view-settings" class="hidden space-y-5 no-print">
+      <!-- Rangée 1 : Connexions compactes côte à côte (Firebase + Assistant IA) -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <section class="bg-white p-4 md:p-5 rounded-2xl border-2 border-orange-200 shadow-xs space-y-3 lg:col-span-7">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <label class="text-[10px] font-black uppercase text-stone-500">Code / Nom du foyer :</label>
-              <input type="text" id="fb-family-id" value="famille-brault" class="w-full px-3 py-1.5 border border-stone-200 rounded-xl text-xs font-bold bg-white mt-1">
+              <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-cloud text-orange-500 mr-2"></i> Synchronisation Famille (Firebase)</h3>
+              <p class="text-xs text-stone-500">Synchronise toute la famille en direct (planning, courses, stock, fiches et photos).</p>
             </div>
-            <button onclick="saveAndConnectFirebase()" class="w-full bg-orange-500 text-white py-2 rounded-xl text-xs font-bold hover:bg-orange-600">Enregistrer &amp; Connecter</button>
+            <div class="flex items-center gap-2">
+              <span id="fb-status-detail" class="text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-600">Non connecté</span>
+              <button type="button" onclick="toggleConfigBox('fb-config-box', this)" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-stone-100 text-stone-700 hover:bg-stone-200 border border-stone-200">⚙️ Modifier</button>
+            </div>
           </div>
-        </div>
-      </section>
 
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs space-y-3 lg:col-span-2">
+          <div class="flex flex-wrap gap-2">
+            <button onclick="signInGoogle()" class="bg-red-500 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-red-600"><i class="fab fa-google mr-1"></i> Connexion Google</button>
+            <button onclick="disconnectFirebase()" class="px-4 py-2 bg-stone-100 text-stone-600 rounded-xl text-xs font-bold hover:bg-stone-200">Déconnecter</button>
+          </div>
+
+          <div id="fb-config-box" class="hidden pt-3 border-t border-orange-100 grid grid-cols-1 md:grid-cols-3 gap-3">
+            <textarea id="fb-config-input" rows="4" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}' class="md:col-span-2 p-2.5 border border-stone-200 rounded-xl text-xs font-mono bg-stone-50 outline-none focus:border-orange-500"></textarea>
+            <div class="space-y-2 flex flex-col justify-between">
+              <div>
+                <label class="text-[10px] font-black uppercase text-stone-500">Code / Nom du foyer :</label>
+                <input type="text" id="fb-family-id" value="famille-brault" class="w-full px-3 py-1.5 border border-stone-200 rounded-xl text-xs font-bold bg-white mt-1">
+              </div>
+              <button onclick="saveAndConnectFirebase()" class="w-full bg-orange-500 text-white py-2 rounded-xl text-xs font-bold hover:bg-orange-600">Enregistrer &amp; Connecter</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Assistant IA (compact, aligné avec Firebase) -->
+        <section class="bg-white p-4 md:p-5 rounded-2xl border-2 border-fuchsia-200 shadow-xs space-y-3 lg:col-span-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-wand-magic-sparkles text-fuchsia-600 mr-2"></i> Assistant IA (Gemini)</h3>
+            <div class="flex items-center gap-2">
+              <span id="ai-status" class="text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-600">Non configuré</span>
+              <button type="button" onclick="toggleConfigBox('ai-config-box', this)" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-stone-100 text-stone-700 hover:bg-stone-200 border border-stone-200">⚙️ Modifier</button>
+            </div>
+          </div>
+          <p class="text-xs text-stone-600">Tri IA, scan ticket/PDF, import recette par photo et substitutions en cuisine. La clé reste sur cet appareil.</p>
+
+          <div id="ai-config-box" class="hidden pt-2 border-t border-fuchsia-100 space-y-2">
+            <div class="flex flex-wrap gap-2 items-center">
+              <input type="password" id="gemini-key-input" placeholder="Clé API Gemini" class="flex-1 min-w-[160px] p-2.5 border border-stone-200 rounded-xl text-xs font-mono bg-stone-50 outline-none focus:border-fuchsia-500">
+              <button onclick="saveGeminiKey()" class="bg-fuchsia-600 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-700">💾 Enregistrer</button>
+              <button onclick="testGeminiKey()" class="bg-white border border-fuchsia-300 text-fuchsia-700 px-3 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-50">Tester</button>
+            </div>
+            <div id="ai-test-status" class="text-xs font-semibold"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Rangée 2 : Enseignes & Rayons à gauche | Outils & Sauvegardes empilés à droite -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs space-y-3 lg:col-span-7">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-2">
             <h3 class="text-base font-extrabold">🏪 Enseignes &amp; ordre des rayons</h3>
             <div class="flex gap-1.5">
@@ -473,85 +497,66 @@
           <div id="stores-settings" class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start"></div>
         </section>
 
-        <!-- Assistant IA (config masquée par défaut) -->
-        <section class="bg-white p-5 rounded-2xl border-2 border-fuchsia-200 shadow-xs space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-wand-magic-sparkles text-fuchsia-600 mr-2"></i> Assistant IA (Gemini)</h3>
-            <div class="flex items-center gap-2">
-              <span id="ai-status" class="text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-600">Non configuré</span>
-              <button type="button" onclick="toggleConfigBox('ai-config-box', this)" class="text-xs font-bold px-3 py-1.5 rounded-xl bg-stone-100 text-stone-700 hover:bg-stone-200 border border-stone-200">⚙️ Modifier</button>
+        <div class="space-y-5 lg:col-span-5">
+          <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-2">
+              <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-tags text-stone-500 mr-2"></i> Affectations produits</h3>
+              <button onclick="togglePrefsPanel()" id="prefs-toggle-btn" class="bg-stone-100 text-stone-700 px-3 py-1.5 rounded-lg text-xs font-bold border border-stone-200 hover:bg-stone-200">Ouvrir</button>
             </div>
-          </div>
-          <p class="text-xs text-stone-600">Sert au tri/rapprochement stock-courses, scan photo/PDF, import recette par photo et substitutions en cuisine. La clé reste sur cet appareil.</p>
+            <p class="text-xs text-stone-600">Magasin et rayon mémorisés par produit (synchronisés sur tous les téléphones).</p>
+            <div id="prefs-panel" class="hidden space-y-3 max-h-96 overflow-y-auto"></div>
+          </section>
 
-          <div id="ai-config-box" class="hidden pt-2 border-t border-fuchsia-100 space-y-2">
-            <div class="flex flex-wrap gap-2 items-center">
-              <input type="password" id="gemini-key-input" placeholder="Clé API Gemini" class="flex-1 min-w-[180px] p-2.5 border border-stone-200 rounded-xl text-xs font-mono bg-stone-50 outline-none focus:border-fuchsia-500">
-              <button onclick="saveGeminiKey()" class="bg-fuchsia-600 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-700">💾 Enregistrer</button>
-              <button onclick="testGeminiKey()" class="bg-white border border-fuchsia-300 text-fuchsia-700 px-3 py-2 rounded-xl text-xs font-bold hover:bg-fuchsia-50">Tester</button>
+          <section class="bg-white p-5 rounded-2xl border border-purple-200 shadow-xs space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-2">
+              <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-object-group text-purple-500 mr-2"></i> Harmonisation des noms</h3>
+              <button type="button" onclick="toggleHarmonizePasteBox()" class="bg-stone-100 text-stone-700 px-3 py-1.5 rounded-lg text-xs font-bold border border-stone-200 hover:bg-stone-200">Coller un JSON</button>
             </div>
-            <div id="ai-test-status" class="text-xs font-semibold"></div>
-          </div>
-        </section>
+            <p class="text-xs text-stone-600">Lors de la génération des courses (et via le bouton <b>Harmoniser</b> de l'onglet Courses), l'appli repère automatiquement les doublons, noms proches, unités mixtes et anomalies des ingrédients <b>à acheter</b>. Ici, gérez les regroupements mémorisés ou analysez toute la bibliothèque.</p>
+            <div id="alias-status" class="text-xs"></div>
+            <button type="button" onclick="openHarmonizeModal('library')" class="w-full bg-purple-600 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-purple-700"><i class="fas fa-wand-magic-sparkles mr-1"></i> Analyser toute la bibliothèque</button>
+            <div id="harmonize-paste-box" class="hidden space-y-2">
+              <textarea id="harmonize-json" rows="6" placeholder='[{"nom":"Tomates","variantes":["tomate","Tomates fraîches"]}]' class="w-full p-2.5 border border-stone-200 rounded-xl text-[11px] font-mono bg-stone-50 outline-none focus:border-purple-400"></textarea>
+              <label class="flex items-center gap-2 text-[11px] font-bold text-stone-700">
+                <input type="checkbox" id="harm-json-rename-meals" class="accent-purple-600 w-4 h-4">
+                Renommer aussi dans les plats (sinon courses uniquement)
+              </label>
+              <button type="button" onclick="applyHarmonizeJson()" class="w-full bg-purple-600 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-purple-700">Appliquer le JSON</button>
+            </div>
+          </section>
 
-        <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-2">
-            <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-tags text-stone-500 mr-2"></i> Affectations produits</h3>
-            <button onclick="togglePrefsPanel()" id="prefs-toggle-btn" class="bg-stone-100 text-stone-700 px-3 py-1.5 rounded-lg text-xs font-bold border border-stone-200 hover:bg-stone-200">Ouvrir</button>
-          </div>
-          <p class="text-xs text-stone-600">Magasin et rayon mémorisés par produit (synchronisés sur tous les téléphones).</p>
-          <div id="prefs-panel" class="hidden space-y-3 max-h-96 overflow-y-auto"></div>
-        </section>
-
-        <section class="bg-white p-5 rounded-2xl border border-purple-200 shadow-xs space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-2">
-            <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-object-group text-purple-500 mr-2"></i> Harmonisation des noms</h3>
-            <button type="button" onclick="toggleHarmonizePasteBox()" class="bg-stone-100 text-stone-700 px-3 py-1.5 rounded-lg text-xs font-bold border border-stone-200 hover:bg-stone-200">Coller un JSON</button>
-          </div>
-          <p class="text-xs text-stone-600">Lors de la génération des courses (et via le bouton <b>Harmoniser</b> de l'onglet Courses), l'appli repère automatiquement les doublons, noms proches, unités mixtes et anomalies des ingrédients <b>à acheter</b>. Ici, gérez les regroupements mémorisés ou analysez toute la bibliothèque.</p>
-          <div id="alias-status" class="text-xs"></div>
-          <button type="button" onclick="openHarmonizeModal('library')" class="w-full bg-purple-600 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-purple-700"><i class="fas fa-wand-magic-sparkles mr-1"></i> Analyser toute la bibliothèque</button>
-          <div id="harmonize-paste-box" class="hidden space-y-2">
-            <textarea id="harmonize-json" rows="6" placeholder='[{"nom":"Tomates","variantes":["tomate","Tomates fraîches"]}]' class="w-full p-2.5 border border-stone-200 rounded-xl text-[11px] font-mono bg-stone-50 outline-none focus:border-purple-400"></textarea>
-            <label class="flex items-center gap-2 text-[11px] font-bold text-stone-700">
-              <input type="checkbox" id="harm-json-rename-meals" class="accent-purple-600 w-4 h-4">
-              Renommer aussi dans les plats (sinon courses uniquement)
+          <!-- Import Recipe Keeper + Réinitialisation ciblée des plats -->
+          <section class="bg-white p-5 rounded-2xl border border-purple-200 shadow-xs space-y-3">
+            <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-file-archive text-purple-600 mr-2"></i> Import Recipe Keeper (.zip)</h3>
+            <p class="text-xs text-stone-600">Importe les vrais ingrédients, portions, catégories, étapes de préparation, nutrition, liens sources et photos.</p>
+            <label class="flex items-start gap-2 text-[11px] font-bold text-stone-700 bg-purple-50/70 p-2.5 rounded-xl border border-purple-100 cursor-pointer">
+              <input type="checkbox" id="rk-overwrite-existing" checked class="accent-purple-600 w-4 h-4 mt-0.5 shrink-0">
+              <span>Mettre à jour les recettes déjà présentes (remplace leurs ingrédients, portions et fiches par Recipe Keeper, garde la popularité ★)</span>
             </label>
-            <button type="button" onclick="applyHarmonizeJson()" class="w-full bg-purple-600 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-purple-700">Appliquer le JSON</button>
-          </div>
-        </section>
+            <label class="flex flex-col items-center justify-center p-4 border-2 border-dashed border-purple-300 rounded-2xl bg-purple-50/50 cursor-pointer hover:bg-purple-50 transition">
+              <i class="fas fa-file-zipper text-2xl text-purple-600 mb-1.5"></i>
+              <span class="text-xs font-extrabold text-stone-800">Importer un .zip Recipe Keeper</span>
+              <input type="file" accept=".zip,.html,.htm" onchange="importRecipeKeeperFile(event)" class="hidden">
+            </label>
+            <div id="rk-import-status" class="text-xs font-semibold text-emerald-700"></div>
+            <div class="pt-2 border-t border-stone-100">
+              <button type="button" onclick="resetMealsLibraryOnly()" class="w-full bg-red-50 text-red-700 border border-red-200 py-2 rounded-xl text-xs font-bold hover:bg-red-100">
+                🗑 Vider uniquement les plats (garde Stock, Rayons &amp; Récurrents)
+              </button>
+            </div>
+          </section>
 
-        <!-- Import Recipe Keeper + Réinitialisation ciblée des plats -->
-        <section class="bg-white p-5 rounded-2xl border border-purple-200 shadow-xs space-y-3">
-          <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-file-archive text-purple-600 mr-2"></i> Import Recipe Keeper (.zip)</h3>
-          <p class="text-xs text-stone-600">Importe les vrais ingrédients, portions, catégories, étapes de préparation, nutrition, liens sources et photos.</p>
-          <label class="flex items-start gap-2 text-[11px] font-bold text-stone-700 bg-purple-50/70 p-2.5 rounded-xl border border-purple-100 cursor-pointer">
-            <input type="checkbox" id="rk-overwrite-existing" checked class="accent-purple-600 w-4 h-4 mt-0.5 shrink-0">
-            <span>Mettre à jour les recettes déjà présentes (remplace leurs ingrédients, portions et fiches par Recipe Keeper, garde la popularité ★)</span>
-          </label>
-          <label class="flex flex-col items-center justify-center p-4 border-2 border-dashed border-purple-300 rounded-2xl bg-purple-50/50 cursor-pointer hover:bg-purple-50 transition">
-            <i class="fas fa-file-zipper text-2xl text-purple-600 mb-1.5"></i>
-            <span class="text-xs font-extrabold text-stone-800">Importer un .zip Recipe Keeper</span>
-            <input type="file" accept=".zip,.html,.htm" onchange="importRecipeKeeperFile(event)" class="hidden">
-          </label>
-          <div id="rk-import-status" class="text-xs font-semibold text-emerald-700"></div>
-          <div class="pt-2 border-t border-stone-100">
-            <button type="button" onclick="resetMealsLibraryOnly()" class="w-full bg-red-50 text-red-700 border border-red-200 py-2 rounded-xl text-xs font-bold hover:bg-red-100">
-              🗑 Vider uniquement les plats (garde Stock, Rayons &amp; Récurrents)
-            </button>
-          </div>
-        </section>
-
-        <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs space-y-3">
-          <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-history text-stone-600 mr-2"></i> Sauvegardes &amp; Migration</h3>
-          <p class="text-xs text-stone-600">7 derniers instantanés quotidiens locaux + import sélectif depuis une sauvegarde JSON.</p>
-          <button onclick="restoreLatestSnapshot()" class="w-full bg-stone-800 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-stone-700"><i class="fas fa-clock-rotate-left mr-1"></i> Restaurer le dernier snapshot (<span id="snapshot-count">0</span>)</button>
-          <label class="block w-full text-center bg-stone-100 text-stone-700 border border-stone-200 px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-stone-200 cursor-pointer">
-            📦 Importer uniquement Stock / Rayons / Récurrents (.json)
-            <input type="file" accept=".json" onchange="importSettingsAndStockOnly(event)" class="hidden">
-          </label>
-          <div id="storage-usage-box" class="bg-stone-50 border border-stone-200 rounded-xl p-2.5 text-[11px] space-y-1.5"></div>
-        </section>
+          <section class="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs space-y-3">
+            <h3 class="text-base font-extrabold flex items-center"><i class="fas fa-history text-stone-600 mr-2"></i> Sauvegardes &amp; Migration</h3>
+            <p class="text-xs text-stone-600">3 derniers instantanés quotidiens locaux + import sélectif depuis une sauvegarde JSON.</p>
+            <button onclick="restoreLatestSnapshot()" class="w-full bg-stone-800 text-white px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-stone-700"><i class="fas fa-clock-rotate-left mr-1"></i> Restaurer le dernier snapshot (<span id="snapshot-count">0</span>)</button>
+            <label class="block w-full text-center bg-stone-100 text-stone-700 border border-stone-200 px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-stone-200 cursor-pointer">
+              📦 Importer uniquement Stock / Rayons / Récurrents (.json)
+              <input type="file" accept=".json" onchange="importSettingsAndStockOnly(event)" class="hidden">
+            </label>
+            <div id="storage-usage-box" class="bg-stone-50 border border-stone-200 rounded-xl p-2.5 text-[11px] space-y-1.5"></div>
+          </section>
+        </div>
       </div>
     </div>
   </main>
